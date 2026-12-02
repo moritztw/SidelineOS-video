@@ -23,29 +23,6 @@
   color-scheme: var(--sl-color-scheme, dark);
 }
 
-[data-theme="light"] {
-  --sl-color-scheme: light;
-  --sl-bg-canvas: #f3f5f8;
-  --sl-bg-topbar: #ffffff;
-  --sl-bg-surface: #ffffff;
-  --sl-bg-elevated: #eef2f6;
-  --sl-border: #e2e8f0;
-  --sl-border-strong: #cbd5e1;
-  --sl-text-heading: #0f172a;
-  --sl-text-primary: #1e293b;
-  --sl-text-muted: #64748b;
-  --sl-text-subtle: #94a3b8;
-  --sl-accent: #f59e0b;
-  --sl-accent-hover: #d97706;
-  --sl-accent-contrast: #0f172a;
-  --sl-danger: #dc2626;
-  --sl-danger-text: #b91c1c;
-  --sl-success: #16a34a;
-  --sl-success-text: #15803d;
-  --sl-warning-text: #b45309;
-  color-scheme: light;
-}
-
 @theme inline {
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
