@@ -163,6 +163,7 @@ export function PreviewApp() {
   const [ansicht, setAnsicht] = useState<'plugin' | 'settings' | 'share'>('plugin');
   const [settingsZiel, setSettingsZiel] = useState<'account' | 'club' | 'system'>('club');
   const [shareToken, setShareToken] = useState<string | null>(null);
+  const [themeModus, setThemeModus] = useState<'light' | 'dark'>('light');
 
   const aktivesTeam = useMemo(
     () => DEMO_TEAMS.find((t) => t.id === aktivesTeamId) ?? DEMO_TEAMS[0],
@@ -1014,8 +1015,11 @@ export function PreviewApp() {
   const OeffentlicheAnsicht = plugin.OeffentlicheAnsicht;
 
   return (
-    <div className="min-h-screen bg-sl-canvas text-sl-primary flex flex-col">
-      <header className="sticky top-0 z-30 border-b border-sl-border bg-sl-canvas/95 backdrop-blur-sm">
+    <div
+      data-theme={themeModus}
+      className="min-h-screen bg-sl-canvas text-sl-primary flex flex-col"
+    >
+      <header className="sticky top-0 z-30 border-b border-sl-border bg-sl-topbar/95 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-4 px-5">
           <div className="flex items-center gap-2.5 shrink-0">
             <span className="font-display text-base font-bold text-sl-heading">
@@ -1028,6 +1032,13 @@ export function PreviewApp() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={() => setThemeModus((m) => (m === 'light' ? 'dark' : 'light'))}
+              className="rounded-md border border-sl-border bg-sl-surface px-2.5 py-1 text-xs font-medium text-sl-heading hover:bg-sl-elevated whitespace-nowrap"
+            >
+              {themeModus === 'light' ? 'Hell' : 'Dunkel'}
+            </button>
             <select
               aria-label="Team wählen"
               value={aktivesTeamId}
