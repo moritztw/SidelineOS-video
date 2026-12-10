@@ -21,19 +21,42 @@ import {
 } from './context/VideoAnalysisContext';
 import { erstelleVideoTranslator } from './i18n/woerterbuch';
 import { istStaffOderAdminRolle } from './services/annotationVisibility';
+import { ermittleAktivenScope } from './services/sharePermissions';
 
 function VideoMainShell({ ctx }: { ctx: PluginLaufzeitKontext }) {
   const t = erstelleVideoTranslator(ctx.locale);
-  const { ladeBasisDaten, gewaehlteSaison } = useVideoAnalysis();
-  const istStaffOderAdmin = istStaffOderAdminRolle(ctx.effektiveTeamRolle);
+  const { ladeBasisDaten, oeffneReel, aktivesReel, gewaehlteSaison, isZeroStorageDemo } =
+    useVideoAnalysis();
+
+  const aktiverScope = ermittleAktivenScope(ctx);
+  const istUserScope = aktiverScope.type === 'user';
+  const istStaffOderAdmin = istUserScope || istStaffOderAdminRolle(ctx.effektiveTeamRolle);
+  const scopeLadeId =
+    aktiverScope.type === 'team'
+      ? aktiverScope.id
+      : aktiverScope.type === 'club'
+        ? `club:${aktiverScope.id}`
+        : `user:${aktiverScope.id}`;
 
   useEffect(() => {
-    if (ctx.team) {
-      void ladeBasisDaten(ctx.team.id, gewaehlteSaison, ctx.user.uuid);
-    }
-  }, [ctx.team?.id, gewaehlteSaison, ctx.user.uuid, ladeBasisDaten]);
+    void ladeBasisDaten(scopeLadeId, gewaehlteSaison, ctx.user.uuid);
+  }, [scopeLadeId, gewaehlteSaison, ctx.user.uuid, ladeBasisDaten]);
 
-  const istClubAnsicht = ctx.activeView === 'club-library' || (!ctx.team && ctx.clubRolle === 'CLUB_ADMIN');
+  // entityRoutes Deep-Link (z.B. sideline://video-analysis/reel/<id> -> film-room?reelId=<id>)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (ctx.activeView !== 'film-room') return;
+    const params = new URLSearchParams(window.location.search);
+    const zielReelId = params.get('reelId')?.trim();
+    if (zielReelId && aktivesReel?.id !== zielReelId) {
+      void oeffneReel(zielReelId);
+    }
+  }, [ctx.activeView, aktivesReel?.id, oeffneReel]);
+
+  const istClubAnsicht =
+    ctx.activeView === 'club-library' ||
+    (aktiverScope.type === 'club' && ctx.clubRolle === 'CLUB_ADMIN');
+  const darfHochladen = istStaffOderAdmin && !ctx.isReadOnly && !isZeroStorageDemo;
 
   return (
     <div className="sideline-video-root space-y-4">
@@ -51,17 +74,17 @@ function VideoMainShell({ ctx }: { ctx: PluginLaufzeitKontext }) {
         <ClubVideoManagementView ctx={ctx} />
       ) : ctx.activeView === 'film-room' ? (
         <FilmRoomView ctx={ctx} />
-      ) : ctx.activeView === 'sync-cut' && istStaffOderAdmin ? (
+      ) : ctx.activeView === 'sync-cut' && istStaffOderAdmin && !isZeroStorageDemo ? (
         <SyncAndCutView ctx={ctx} />
       ) : ctx.activeView === 'playlists' ? (
         <SmartPlaylistView ctx={ctx} />
-      ) : ctx.activeView === 'upload' && istStaffOderAdmin && !ctx.isReadOnly ? (
+      ) : ctx.activeView === 'upload' && darfHochladen ? (
         <UploadPanel ctx={ctx} inline />
       ) : (
         <DashboardView ctx={ctx} />
       )}
 
-      {ctx.activeView !== 'upload' && <UploadPanel ctx={ctx} />}
+      {ctx.activeView !== 'upload' && darfHochladen && <UploadPanel ctx={ctx} />}
     </div>
   );
 }

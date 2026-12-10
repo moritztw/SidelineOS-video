@@ -416,8 +416,8 @@ export function TelestrationCanvas({
         {elements.map((el) => {
           if (el.type === 'text') return null;
           const istSelektiert = el.id === selectedId && !readOnly;
-          // Feinere Strichstärke (#4): schlank und präzise auch bei großen Monitoren
-          const strokePx = Math.max(1.8, Math.min(4.5, el.strokeWidth * minDim * 1.05));
+          // Feste, einheitliche Strichstärke (ohne variable Dicke)
+          const strokePx = Math.max(2, Math.min(3.6, STANDARD_STRICH_STAERKE * minDim * 1.05));
 
           if (el.type === 'freehand') {
             const d = el.points

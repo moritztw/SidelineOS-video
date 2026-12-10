@@ -60,7 +60,7 @@ async function runBuild() {
 
   await build({
     entryPoints: [path.join(ROOT_DIR, 'src/server.ts')],
-    outfile: path.join(DIST_DIR, 'server.js'),
+    outfile: path.join(DIST_DIR, 'server.mjs'),
     bundle: true,
     format: 'esm',
     platform: 'node',
@@ -73,12 +73,22 @@ async function runBuild() {
     },
   });
 
+  const demoSrcPfad = path.join(ROOT_DIR, 'src/assets/demo-sample.mp4');
+  const distAssetsDir = path.join(DIST_DIR, 'assets');
+  try {
+    await fs.access(demoSrcPfad);
+    await fs.mkdir(distAssetsDir, { recursive: true });
+    await fs.copyFile(demoSrcPfad, path.join(distAssetsDir, 'demo-sample.mp4'));
+  } catch {
+    // Optionales Demo-Asset nur kopieren, wenn vorhanden
+  }
+
   const cssBytes = await baueClientCss();
   const clientStat = await fs.stat(path.join(DIST_DIR, 'client.js'));
-  const serverStat = await fs.stat(path.join(DIST_DIR, 'server.js'));
+  const serverStat = await fs.stat(path.join(DIST_DIR, 'server.mjs'));
 
   console.log(
-    `Build abgeschlossen: dist/client.js (${clientStat.size} Bytes), dist/client.css (${cssBytes} Bytes), dist/server.js (${serverStat.size} Bytes)`
+    `Build abgeschlossen: dist/client.js (${clientStat.size} Bytes), dist/client.css (${cssBytes} Bytes), dist/server.mjs (${serverStat.size} Bytes)`
   );
 }
 

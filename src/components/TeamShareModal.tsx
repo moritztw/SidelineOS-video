@@ -6,8 +6,10 @@ import {
   Copy,
   Link2,
   Lock,
+  Plus,
   Save,
   Trash2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -20,7 +22,18 @@ import type {
   ReelAccessMode,
   ReelShareScope,
   VideoReelEintrag,
+  VideoShareEintrag,
+  VideoSharePermission,
+  VideoTargetScope,
 } from '../types/video';
+
+const DIREKTE_RECHTE_META: Array<{ id: VideoSharePermission; label: string; kurz: string }> = [
+  { id: 'video:view', label: 'Ansehen', kurz: 'Ansehen' },
+  { id: 'video:annotate_private', label: 'Eigene private Notizen/Zeichnungen', kurz: 'Privat annotieren' },
+  { id: 'video:annotate_shared', label: 'Geteilte Notizen/Zeichnungen', kurz: 'Geteilt annotieren' },
+  { id: 'video:manage', label: 'Metadaten & Breakdown bearbeiten', kurz: 'Verwalten' },
+  { id: 'video:share', label: 'Weiterteilen', kurz: 'Teilen' },
+];
 
 type ShareAccessMode = Exclude<ReelAccessMode, 'OWNER'>;
 
@@ -70,17 +83,32 @@ export function TeamShareModal({
   const [linkLabel, setLinkLabel] = useState('Scouting-Austausch');
   const [laufzeitTage, setLaufzeitTage] = useState(7);
   const [links, setLinks] = useState<PublicShareLinkInfo[]>([]);
+  const [direkteShares, setDirekteShares] = useState<VideoShareEintrag[]>(reel.shares ?? []);
+  const [zielTyp, setZielTyp] = useState<'user' | 'team' | 'club'>('user');
+  const [zielId, setZielId] = useState('');
+  const [zielLabel, setZielLabel] = useState('');
+  const [zielRechte, setZielRechte] = useState<VideoSharePermission[]>([
+    'video:view',
+    'video:annotate_private',
+  ]);
   const [neuerToken, setNeuerToken] = useState<string | null>(null);
   const [speichert, setSpeichert] = useState(false);
   const [hinweis, setHinweis] = useState<string | null>(null);
   const [fehler, setFehler] = useState<string | null>(null);
 
   const ownerTeamId = reel.sharedFromTeamId ?? reel.teamId;
+  const hatClubKontext = Boolean(ctx.club);
 
   useEffect(() => {
+    if (hatClubKontext) {
+      api
+        .holeClubTeams()
+        .then((res) => setVerfuegbareTeams(res.teams))
+        .catch(() => undefined);
+    }
     api
-      .holeClubTeams()
-      .then((res) => setVerfuegbareTeams(res.teams))
+      .holeVideoShares(reel.id)
+      .then((res) => setDirekteShares(res.shares))
       .catch(() => undefined);
     if (!clubScopeMode && ctx.team) {
       api
@@ -88,7 +116,7 @@ export function TeamShareModal({
         .then((res) => setLinks(res.links))
         .catch(() => undefined);
     }
-  }, [api, reel.id, clubScopeMode, ctx.team]);
+  }, [api, reel.id, clubScopeMode, ctx.team, hatClubKontext]);
 
   const andereClubTeams = useMemo(
     () =>
@@ -187,6 +215,56 @@ export function TeamShareModal({
     }
   };
 
+  const toggleDirektesRecht = (recht: VideoSharePermission) => {
+    if (recht === 'video:view') return;
+    setZielRechte((alt) =>
+      alt.includes(recht) ? alt.filter((r) => r !== recht) : [...alt, recht]
+    );
+  };
+
+  const handleDirektenShareAnlegen = async () => {
+    const bereinigt = zielId.trim();
+    if (!bereinigt) {
+      setFehler('Bitte eine Benutzer-, Team- oder Vereins-ID angeben.');
+      return;
+    }
+    setFehler(null);
+    setHinweis(null);
+    setSpeichert(true);
+    try {
+      const targetScope = `${zielTyp}:${bereinigt}` as VideoTargetScope;
+      const res = await api.speichereVideoShare(reel.id, {
+        targetScope,
+        targetLabel: zielLabel.trim() || undefined,
+        permissions: zielRechte,
+        allowedFields: includeMetadata ? ausgewaehlteFelder : [],
+      });
+      setDirekteShares((alt) => [
+        res.share,
+        ...alt.filter((s) => s.targetScope !== res.share.targetScope),
+      ]);
+      setZielId('');
+      setZielLabel('');
+      setHinweis(`Freigabe für ${res.share.targetLabel ?? res.share.targetScope} gespeichert.`);
+      if (onAktualisiert) await onAktualisiert();
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : 'Direkte Freigabe konnte nicht gespeichert werden.');
+    } finally {
+      setSpeichert(false);
+    }
+  };
+
+  const handleDirektenShareWiderrufen = async (shareId: string) => {
+    setFehler(null);
+    try {
+      await api.entferneVideoShare(reel.id, shareId);
+      setDirekteShares((alt) => alt.filter((s) => s.id !== shareId));
+      if (onAktualisiert) await onAktualisiert();
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : 'Freigabe konnte nicht widerrufen werden.');
+    }
+  };
+
   const istClubOderTeamAdmin =
     ctx.clubRolle === 'CLUB_ADMIN' || ctx.effektiveTeamRolle === 'TEAM_ADMIN';
 
@@ -215,7 +293,8 @@ export function TeamShareModal({
           </button>
         </div>
 
-        {/* Granulare Vereins- & Team-Freigabelogik (#10) */}
+        {/* Granulare Vereins- & Team-Freigabelogik (#10) — nur im Vereins-/Team-Scope */}
+        {hatClubKontext && (
         <div className="space-y-3 rounded-lg border border-sl-border bg-sl-canvas p-4">
           <div className="flex items-center gap-2 text-xs font-semibold text-sl-heading">
             <Building2 className="h-4 w-4 text-sl-accent" aria-hidden="true" />
@@ -410,6 +489,111 @@ export function TeamShareModal({
               {speichert ? 'Speichere...' : 'Freigabe speichern'}
             </button>
           </div>
+        </div>
+        )}
+
+        {/* Direkte & Nutzer-zu-Nutzer-Freigaben (#13) */}
+        <div className="space-y-3 rounded-lg border border-sl-border bg-sl-canvas p-4">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-sl-heading">
+              <UserPlus className="h-4 w-4 text-sl-accent" aria-hidden="true" />
+              {t('directSharesTitle')}
+            </div>
+            <p className="text-[11px] text-sl-muted">{t('directSharesSubtitle')}</p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[120px_1fr_1fr]">
+            <select
+              aria-label="Ziel-Scope-Typ"
+              value={zielTyp}
+              onChange={(e) => setZielTyp(e.target.value as 'user' | 'team' | 'club')}
+              className="rounded-md border border-sl-border bg-sl-surface px-2.5 py-1.5 text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
+            >
+              <option value="user">Benutzer (user:)</option>
+              <option value="team">Team (team:)</option>
+              <option value="club">Verein (club:)</option>
+            </select>
+            <input
+              type="text"
+              value={zielId}
+              onChange={(e) => setZielId(e.target.value)}
+              placeholder={
+                zielTyp === 'user'
+                  ? 'Benutzer-UUID eingeben...'
+                  : zielTyp === 'team'
+                    ? 'Team-ID eingeben...'
+                    : 'Vereins-ID eingeben...'
+              }
+              className="rounded-md border border-sl-border bg-sl-surface px-3 py-1.5 text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
+            />
+            <input
+              type="text"
+              value={zielLabel}
+              onChange={(e) => setZielLabel(e.target.value)}
+              placeholder="Anzeigename (optional)"
+              className="rounded-md border border-sl-border bg-sl-surface px-3 py-1.5 text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-xs">
+            {DIREKTE_RECHTE_META.map((recht) => (
+              <label key={recht.id} className="inline-flex items-center gap-1.5 text-sl-primary">
+                <input
+                  type="checkbox"
+                  checked={zielRechte.includes(recht.id)}
+                  disabled={recht.id === 'video:view'}
+                  onChange={() => toggleDirektesRecht(recht.id)}
+                  className="accent-sl-accent"
+                />
+                <span>{recht.label}</span>
+              </label>
+            ))}
+          </div>
+
+          <div className="flex items-center justify-end border-t border-sl-border pt-2.5">
+            <button
+              type="button"
+              disabled={speichert || ctx.isReadOnly || !zielId.trim()}
+              onClick={() => void handleDirektenShareAnlegen()}
+              className="inline-flex items-center gap-1.5 rounded-md bg-sl-elevated px-3 py-1.5 text-xs font-medium text-sl-heading hover:bg-sl-border-strong disabled:opacity-45"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              Direkte Freigabe speichern
+            </button>
+          </div>
+
+          {direkteShares.length > 0 && (
+            <div className="space-y-1.5 border-t border-sl-border pt-2.5">
+              {direkteShares.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sl-border bg-sl-surface px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="truncate font-medium text-sl-heading">
+                      {s.targetLabel ? `${s.targetLabel} · ` : ''}
+                      <span className="font-mono text-[11px] text-sl-muted">{s.targetScope}</span>
+                    </div>
+                    <div className="text-[11px] text-sl-muted">
+                      {s.permissions
+                        .map((p) => DIREKTE_RECHTE_META.find((m) => m.id === p)?.kurz ?? p)
+                        .join(' · ')}
+                    </div>
+                  </div>
+                  {!ctx.isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDirektenShareWiderrufen(s.id)}
+                      className="inline-flex items-center gap-1 text-sl-danger-text hover:underline whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      Widerrufen
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Option: Metadaten mit freigeben (#8 / #10) */}

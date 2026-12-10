@@ -4,6 +4,7 @@ import {
   Building2,
   Download,
   Film,
+  HardDrive,
   Lock,
   Pencil,
   Play,
@@ -12,6 +13,7 @@ import {
   Share2,
   SlidersHorizontal,
   Trash2,
+  User,
 } from 'lucide-react';
 import { useVideoAnalysis } from '../context/VideoAnalysisContext';
 import { erstelleVideoTranslator } from '../i18n/woerterbuch';
@@ -23,6 +25,7 @@ import {
   normalisiereSichtbarkeit,
 } from '../services/annotationVisibility';
 import { konvertiereReelZuSidelineBundle } from '../services/bundleSchema';
+import { ermittleAktivenScope } from '../services/sharePermissions';
 import type { SichtbarkeitsStufe, VideoKategorie, VideoReelEintrag } from '../types/video';
 import { ReelEditModal } from './ReelEditModal';
 import { TeamShareModal } from './TeamShareModal';
@@ -35,6 +38,8 @@ const KATEGORIEN: Array<{ id: 'ALL' | VideoKategorie; labelKey: string }> = [
   { id: 'SELF_SCOUT', labelKey: 'catSelfScout' },
 ];
 
+type OwnershipFilter = 'ALL' | 'OWNED' | 'SHARED';
+
 export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   const t = erstelleVideoTranslator(ctx.locale);
   const {
@@ -42,6 +47,8 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     reels,
     laedtReels,
     fehler,
+    storageStatus,
+    isZeroStorageDemo,
     seasons,
     gewaehlteSaison,
     teamSchema,
@@ -56,11 +63,27 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
 
   const [suche, setSuche] = useState('');
   const [kategorie, setKategorie] = useState<'ALL' | VideoKategorie>('ALL');
+  const [ownershipFilter, setOwnershipFilter] = useState<OwnershipFilter>('ALL');
   const [shareReel, setShareReel] = useState<VideoReelEintrag | null>(null);
   const [editReel, setEditReel] = useState<VideoReelEintrag | null>(null);
 
-  const istStaffOderAdmin = istStaffOderAdminRolle(ctx.effektiveTeamRolle);
+  const aktiverScope = ermittleAktivenScope(ctx);
+  const istUserScope = aktiverScope.type === 'user';
+  const istStaffOderAdmin = istUserScope || istStaffOderAdminRolle(ctx.effektiveTeamRolle);
   const istArchiviert = Boolean(ctx.isReadOnly);
+  const darfHochladen =
+    istStaffOderAdmin &&
+    !istArchiviert &&
+    !isZeroStorageDemo &&
+    storageStatus?.canUpload !== false;
+
+  const scopeLadeId =
+    aktiverScope.type === 'team'
+      ? aktiverScope.id
+      : aktiverScope.type === 'club'
+        ? `club:${aktiverScope.id}`
+        : `user:${aktiverScope.id}`;
+
   const sharingKonfig = useMemo(
     () => bereinigeAnmerkungsKonfig(teamSchema?.annotationSharing),
     [teamSchema?.annotationSharing]
@@ -70,17 +93,28 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     [sharingKonfig, ctx.locale]
   );
 
+  const hatGeteilteReels = useMemo(
+    () => reels.some((r) => !r.isDemo && r.accessMode && r.accessMode !== 'OWNER'),
+    [reels]
+  );
+
   const sichtbareReels = useMemo(() => {
     const begriff = suche.trim().toLowerCase();
 
     return reels.filter((reel) => {
-      if (gewaehlteSaison !== 'ALL' && reel.saison !== gewaehlteSaison) {
+      if (!reel.isDemo && gewaehlteSaison !== 'ALL' && reel.saison !== gewaehlteSaison) {
         return false;
       }
-      if (!istStaffOderAdmin && normalisiereSichtbarkeit(reel.visibility) === 'STAFF_ONLY') {
+      if (!reel.isDemo && !istStaffOderAdmin && normalisiereSichtbarkeit(reel.visibility) === 'STAFF_ONLY') {
         return false;
       }
       if (kategorie !== 'ALL' && reel.category !== kategorie) {
+        return false;
+      }
+      if (ownershipFilter === 'OWNED' && reel.accessMode && reel.accessMode !== 'OWNER' && !reel.isDemo) {
+        return false;
+      }
+      if (ownershipFilter === 'SHARED' && (reel.isDemo || !reel.accessMode || reel.accessMode === 'OWNER')) {
         return false;
       }
       if (begriff) {
@@ -89,7 +123,7 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       }
       return true;
     });
-  }, [reels, gewaehlteSaison, suche, kategorie, istStaffOderAdmin]);
+  }, [reels, gewaehlteSaison, suche, kategorie, ownershipFilter, istStaffOderAdmin]);
 
   const handleSichtbarkeitWechseln = async (reel: VideoReelEintrag, vis: SichtbarkeitsStufe) => {
     try {
@@ -140,20 +174,30 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     }
   };
 
-  const freigabeHinweisText = (reel: VideoReelEintrag): { text: string; accent: boolean } | null => {
-    if (reel.sharedFromTeamName) {
+  const freigabeHinweisText = (
+    reel: VideoReelEintrag
+  ): { text: string; accent: boolean; icon: 'lock' | 'club' | 'user' | 'demo' } | null => {
+    if (reel.isDemo) {
+      return { text: t('zeroStorageDemoTag'), accent: false, icon: 'demo' };
+    }
+    if (reel.sharedFromTeamName || (reel.accessMode && reel.accessMode !== 'OWNER')) {
       const recht =
         reel.accessMode === 'OWN_BREAKDOWN'
           ? t('accessModeOwnBreakdown')
           : t('accessModeReadOnly');
       const quelle =
-        reel.shareScope === 'CLUB_WIDE'
+        reel.shareScope === 'CLUB_WIDE' && reel.sharedFromTeamName
           ? `${t('scopeClubWide')} (${reel.sharedFromTeamName})`
-          : `Geteilt von ${reel.sharedFromTeamName}`;
-      return { text: `${quelle} · ${recht}`, accent: true };
+          : reel.sharedFromTeamName
+            ? `Geteilt von ${reel.sharedFromTeamName}`
+            : t('filterOwnershipShared');
+      return { text: `${quelle} · ${recht}`, accent: true, icon: 'club' };
+    }
+    if (reel.ownerScope?.startsWith('user:')) {
+      return { text: t('ownerLabelUser'), accent: false, icon: 'user' };
     }
     if (reel.shareScope === 'PRIVATE_ADMIN') {
-      return { text: t('scopePrivateAdmin'), accent: false };
+      return { text: t('scopePrivateAdmin'), accent: false, icon: 'lock' };
     }
     if (reel.shareScope === 'CLUB_WIDE') {
       return {
@@ -163,10 +207,11 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             : t('accessModeReadOnly')
         }`,
         accent: true,
+        icon: 'club',
       };
     }
     if (reel.shareScope === 'SELECTED_TEAMS') {
-      return { text: t('scopeSelectedTeams'), accent: true };
+      return { text: t('scopeSelectedTeams'), accent: true, icon: 'club' };
     }
     return null;
   };
@@ -174,10 +219,13 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   const saisonOptionen = useMemo(() => {
     const namen = new Set<string>(seasons.map((s) => s.name));
     for (const r of reels) {
-      if (r.saison) namen.add(r.saison);
+      if (r.saison && !r.isDemo) namen.add(r.saison);
     }
     return Array.from(namen).sort().reverse();
   }, [seasons, reels]);
+
+  const scopeAnzeigeName =
+    ctx.team?.name ?? ctx.club?.name ?? ctx.user.vollerName ?? t('ownerLabelUser');
 
   return (
     <section className="space-y-6">
@@ -188,25 +236,25 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <select
-            aria-label={t('seasonFilterLabel')}
-            value={gewaehlteSaison}
-            onChange={(e) => {
-              const nextSaison = e.target.value;
-              setGewaehlteSaison(nextSaison);
-              if (ctx.team) {
-                void ladeBasisDaten(ctx.team.id, nextSaison, ctx.user.uuid);
-              }
-            }}
-            className="h-9 rounded-lg border border-sl-border bg-sl-surface px-3 text-xs font-medium text-sl-heading focus:border-sl-accent focus:outline-none"
-          >
-            <option value="ALL">{t('seasonAll')}</option>
-            {saisonOptionen.map((s) => (
-              <option key={s} value={s}>
-                {t('seasonFilterLabel')} {s}
-              </option>
-            ))}
-          </select>
+          {!isZeroStorageDemo && (
+            <select
+              aria-label={t('seasonFilterLabel')}
+              value={gewaehlteSaison}
+              onChange={(e) => {
+                const nextSaison = e.target.value;
+                setGewaehlteSaison(nextSaison);
+                void ladeBasisDaten(scopeLadeId, nextSaison, ctx.user.uuid);
+              }}
+              className="h-9 rounded-lg border border-sl-border bg-sl-surface px-3 text-xs font-medium text-sl-heading focus:border-sl-accent focus:outline-none"
+            >
+              <option value="ALL">{t('seasonAll')}</option>
+              {saisonOptionen.map((s) => (
+                <option key={s} value={s}>
+                  {t('seasonFilterLabel')} {s}
+                </option>
+              ))}
+            </select>
+          )}
 
           <div className="relative">
             <Search
@@ -222,7 +270,7 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             />
           </div>
 
-          {istStaffOderAdmin && !istArchiviert && (
+          {darfHochladen && (
             <button
               type="button"
               onClick={() => setUploadModalOffen(true)}
@@ -235,31 +283,78 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
         </div>
       </header>
 
-      {/* Kategorie-Filterleiste */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sl-border pb-3">
-        <div className="flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface p-1">
-          {KATEGORIEN.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setKategorie(item.id)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                kategorie === item.id
-                  ? 'bg-sl-elevated text-sl-heading'
-                  : 'text-sl-muted hover:text-sl-primary'
-              }`}
-            >
-              {t(item.labelKey)}
-            </button>
-          ))}
+      {/* Zero-Storage-Demo-Hinweis (flach, ohne linke Akzent-Border) */}
+      {isZeroStorageDemo && (
+        <div
+          role="status"
+          className="flex flex-col gap-2 rounded-xl border border-sl-border bg-sl-surface px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <HardDrive className="mt-0.5 h-4 w-4 shrink-0 text-sl-accent" aria-hidden="true" />
+            <div className="space-y-0.5 text-xs">
+              <div className="font-semibold text-sl-heading">{t('zeroStorageBannerTitle')}</div>
+              <p className="text-sl-muted">{t('zeroStorageBannerBody')}</p>
+            </div>
+          </div>
+          <span className="text-[11px] font-mono text-sl-muted video-tabular whitespace-nowrap shrink-0">
+            0 GB · Read-Only
+          </span>
         </div>
+      )}
+
+      {/* Kategorie- & Ownership-Filterleiste */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sl-border pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface p-1">
+            {KATEGORIEN.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setKategorie(item.id)}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  kategorie === item.id
+                    ? 'bg-sl-elevated text-sl-heading'
+                    : 'text-sl-muted hover:text-sl-primary'
+                }`}
+              >
+                {t(item.labelKey)}
+              </button>
+            ))}
+          </div>
+
+          {(hatGeteilteReels || istUserScope) && (
+            <div className="flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface p-1">
+              {(
+                [
+                  { id: 'ALL', label: t('filterOwnershipAll') },
+                  { id: 'OWNED', label: t('filterOwnershipOwned') },
+                  { id: 'SHARED', label: t('filterOwnershipShared') },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setOwnershipFilter(opt.id)}
+                  className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    ownershipFilter === opt.id
+                      ? 'bg-sl-elevated text-sl-heading'
+                      : 'text-sl-muted hover:text-sl-primary'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div className="flex items-center gap-3 text-xs text-sl-muted video-tabular">
           <span>
-            {ctx.team?.name ?? ctx.club?.name ?? ''} ·{' '}
-            {gewaehlteSaison === 'ALL' ? t('seasonAll') : `Saison ${gewaehlteSaison}`} ·{' '}
+            {scopeAnzeigeName} ·{' '}
+            {gewaehlteSaison === 'ALL' ? t('seasonAll') : `${t('seasonFilterLabel')} ${gewaehlteSaison}`} ·{' '}
             {sichtbareReels.length} Reels
           </span>
-          {ctx.clubRolle === 'CLUB_ADMIN' && (
+          {ctx.clubRolle === 'CLUB_ADMIN' && ctx.club && (
             <button
               type="button"
               onClick={() => ctx.navigateToView('club-library')}
@@ -292,7 +387,7 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
           <Film className="h-8 w-8 text-sl-subtle" aria-hidden="true" />
           <h2 className="mt-4 text-base font-semibold text-sl-heading">{t('emptyLibraryTitle')}</h2>
           <p className="mt-1 max-w-md text-sm text-sl-muted">{t('emptyLibraryBody')}</p>
-          {istStaffOderAdmin && !istArchiviert && (
+          {darfHochladen && (
             <button
               type="button"
               onClick={() => setUploadModalOffen(true)}
@@ -306,8 +401,15 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {sichtbareReels.map((reel) => {
-            const darfBearbeiten = istStaffOderAdmin && !istArchiviert && reel.canEdit !== false;
-            const istEigentuemer = !reel.sharedFromTeamId;
+            const istDemo = Boolean(reel.isDemo);
+            const darfBearbeiten = !istDemo && istStaffOderAdmin && !istArchiviert && reel.canEdit !== false;
+            const istEigentuemer = !istDemo && !reel.sharedFromTeamId && reel.accessMode !== 'READ_ONLY' && reel.accessMode !== 'OWN_BREAKDOWN';
+            const darfTeilen = !istDemo && !istArchiviert && (reel.canManageSharing ?? (istStaffOderAdmin && istEigentuemer));
+            const darfLoeschen =
+              !istDemo &&
+              !istArchiviert &&
+              (reel.canDelete === true ||
+                (istStaffOderAdmin && (istEigentuemer || reel.accessMode === 'OWN_BREAKDOWN')));
             const freigabeHinweis = freigabeHinweisText(reel);
             const normVis = normalisiereSichtbarkeit(reel.visibility);
 
@@ -342,8 +444,10 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                         freigabeHinweis.accent ? 'text-sl-accent' : 'text-sl-muted'
                       }`}
                     >
-                      {reel.shareScope === 'PRIVATE_ADMIN' ? (
+                      {freigabeHinweis.icon === 'lock' || freigabeHinweis.icon === 'demo' ? (
                         <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      ) : freigabeHinweis.icon === 'user' ? (
+                        <User className="h-3 w-3 shrink-0" aria-hidden="true" />
                       ) : (
                         <Building2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                       )}
@@ -351,29 +455,31 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                     </p>
                   )}
 
-                  <div className="flex items-center justify-between gap-2 pt-1 text-xs">
-                    <span className="text-sl-muted">Team-Sichtbarkeit</span>
-                    {darfBearbeiten ? (
-                      <select
-                        aria-label={`Sichtbarkeit für ${reel.title}`}
-                        value={normVis}
-                        onChange={(e) =>
-                          handleSichtbarkeitWechseln(reel, e.target.value as SichtbarkeitsStufe)
-                        }
-                        className="rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
-                      >
-                        {zielgruppenOptionen.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="text-sl-primary">
-                        {holeLabelFuerSichtbarkeit(sharingKonfig, normVis, ctx.locale)}
-                      </span>
-                    )}
-                  </div>
+                  {!istDemo && !istUserScope && (
+                    <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                      <span className="text-sl-muted">Team-Sichtbarkeit</span>
+                      {darfBearbeiten ? (
+                        <select
+                          aria-label={`Sichtbarkeit für ${reel.title}`}
+                          value={normVis}
+                          onChange={(e) =>
+                            handleSichtbarkeitWechseln(reel, e.target.value as SichtbarkeitsStufe)
+                          }
+                          className="rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                        >
+                          {zielgruppenOptionen.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="text-sl-primary">
+                          {holeLabelFuerSichtbarkeit(sharingKonfig, normVis, ctx.locale)}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-sl-border pt-4">
@@ -401,7 +507,7 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                         <Pencil className="h-4 w-4" aria-hidden="true" />
                       </button>
                     )}
-                    {darfBearbeiten && (
+                    {darfBearbeiten && !isZeroStorageDemo && (
                       <button
                         type="button"
                         title={t('openSyncCut')}
@@ -414,7 +520,7 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                         <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
                       </button>
                     )}
-                    {istStaffOderAdmin && !istArchiviert && istEigentuemer && (
+                    {darfTeilen && (
                       <button
                         type="button"
                         title={t('shareReel')}
@@ -424,18 +530,20 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                         <Share2 className="h-4 w-4" aria-hidden="true" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      title={t('exportBundle')}
-                      onClick={() => handleBundleExport(reel)}
-                      className="rounded-md p-2 text-sl-muted transition-colors hover:bg-sl-elevated hover:text-sl-heading"
-                    >
-                      <Download className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                    {istStaffOderAdmin && !istArchiviert && (istEigentuemer || reel.accessMode === 'OWN_BREAKDOWN') && (
+                    {!istDemo && (
                       <button
                         type="button"
-                        title={t('deleteReel')}
+                        title={t('exportBundle')}
+                        onClick={() => handleBundleExport(reel)}
+                        className="rounded-md p-2 text-sl-muted transition-colors hover:bg-sl-elevated hover:text-sl-heading"
+                      >
+                        <Download className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+                    {darfLoeschen && (
+                      <button
+                        type="button"
+                        title={istEigentuemer ? t('deleteReel') : t('removeShare')}
                         onClick={() => handleLoeschen(reel)}
                         className="rounded-md p-2 text-sl-muted transition-colors hover:bg-sl-danger/15 hover:text-sl-danger-text"
                       >
@@ -456,9 +564,7 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
           reel={shareReel}
           onSchliessen={() => setShareReel(null)}
           onAktualisiert={async () => {
-            if (ctx.team) {
-              await ladeBasisDaten(ctx.team.id, gewaehlteSaison, ctx.user.uuid);
-            }
+            await ladeBasisDaten(scopeLadeId, gewaehlteSaison, ctx.user.uuid);
           }}
         />
       )}
@@ -469,9 +575,7 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
           reel={editReel}
           onSchliessen={() => setEditReel(null)}
           onGespeichert={async () => {
-            if (ctx.team) {
-              await ladeBasisDaten(ctx.team.id, gewaehlteSaison, ctx.user.uuid);
-            }
+            await ladeBasisDaten(scopeLadeId, gewaehlteSaison, ctx.user.uuid);
           }}
         />
       )}

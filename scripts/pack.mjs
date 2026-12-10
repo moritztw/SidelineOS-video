@@ -71,11 +71,11 @@ async function packPlugin() {
   const manifestPath = path.join(ROOT_DIR, 'plugin.json');
   const distDir = path.join(ROOT_DIR, 'dist');
   const clientJsPath = path.join(distDir, 'client.js');
-  const serverJsPath = path.join(distDir, 'server.js');
+  const serverMjsPath = path.join(distDir, 'server.mjs');
 
   await fs.access(manifestPath);
   await fs.access(clientJsPath);
-  await fs.access(serverJsPath);
+  await fs.access(serverMjsPath);
 
   const manifestRaw = await fs.readFile(manifestPath, 'utf8');
   const manifest = JSON.parse(manifestRaw);

@@ -8,6 +8,7 @@ export type VideoKategorie = 'GAME' | 'PRACTICE' | 'SCOUTING' | 'SELF_SCOUT' | '
  * - UNIT_OFFENSE / UNIT_DEFENSE / UNIT_SPECIAL_TEAMS: Abwärtskompatible Legacy-Werte
  */
 export type SichtbarkeitsStufe =
+  | 'PRIVATE'
   | 'STAFF_ONLY'
   | 'ALL_MEMBERS'
   | `GROUP:${string}`
@@ -16,6 +17,40 @@ export type SichtbarkeitsStufe =
   | 'UNIT_OFFENSE'
   | 'UNIT_DEFENSE'
   | 'UNIT_SPECIAL_TEAMS';
+
+export type VideoOwnerScope = `user:${string}` | `club:${string}`;
+export type VideoTargetScope = `user:${string}` | `team:${string}` | `club:${string}`;
+
+export type VideoSharePermission =
+  | 'video:view'
+  | 'video:annotate_private'
+  | 'video:annotate_shared'
+  | 'video:manage'
+  | 'video:share';
+
+export interface VideoShareEintrag {
+  id: string;
+  reelId: string;
+  targetScope: VideoTargetScope;
+  targetLabel: string;
+  permissions: VideoSharePermission[];
+  allowedFields?: string[] | null;
+  grantedByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SpeicherModus = 'ACTIVE' | 'ZERO_STORAGE_DEMO' | 'UNCONFIGURED';
+
+export interface ScopeSpeicherInfo {
+  mode: SpeicherModus;
+  canUpload: boolean;
+  ownerScope: VideoOwnerScope;
+  quotaBytes: number | null;
+  usedBytes: number;
+  istByoNode: boolean;
+  reason?: string;
+}
 
 /**
  * Vereins- und Team-Freigabe-Umfang eines Video-Reels (#10):
@@ -248,6 +283,14 @@ export interface VideoReelEintrag {
   accessMode?: ReelAccessMode;
   canEdit?: boolean;
   canManageSharing?: boolean;
+  canDelete?: boolean;
+  ownerScope?: VideoOwnerScope | string;
+  ownerTeamId?: string | null;
+  createdByUserId?: string;
+  effectivePermissions?: VideoSharePermission[];
+  shares?: VideoShareEintrag[];
+  isDemo?: boolean;
+  playbackBridgeRequired?: boolean;
   refCount?: number;
   totalSizeBytes?: number;
   sharedTeams?: TeamReelFreigabeEintrag[];

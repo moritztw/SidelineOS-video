@@ -23,10 +23,12 @@ export const STANDARD_GRUPPEN_FARBEN: ReadonlyArray<GruppenFarbEintrag> = [
   { group: 'Special Teams', label: 'Special Teams', color: '#A855F7' },
 ];
 
+export const STANDARD_PRIVATE_FARBE = '#94A3B8';
 export const STANDARD_STAFF_FARBE = '#EF4444';
 export const STANDARD_ALLE_FARBE = '#F59E0B';
 
 export const STANDARD_ANMERKUNGS_FARBEN: Record<string, string> = {
+  PRIVATE: STANDARD_PRIVATE_FARBE,
   STAFF_ONLY: STANDARD_STAFF_FARBE,
   COACHES_ONLY: STANDARD_STAFF_FARBE,
   ALL_MEMBERS: STANDARD_ALLE_FARBE,
@@ -58,6 +60,7 @@ export function normalisiereGruppenName(raw: string): string {
 export function normalisiereSichtbarkeit(raw?: string | null): SichtbarkeitsStufe {
   if (!raw) return 'ALL_MEMBERS';
   const trimmed = raw.trim();
+  if (trimmed === 'PRIVATE') return 'PRIVATE';
   if (trimmed === 'COACHES_ONLY' || trimmed === 'STAFF_ONLY') return 'STAFF_ONLY';
   if (trimmed === 'ALL_PLAYERS' || trimmed === 'ALL_MEMBERS') return 'ALL_MEMBERS';
   if (trimmed === 'UNIT_OFFENSE') return 'GROUP:Offense';
@@ -211,6 +214,7 @@ export function holeFarbeFuerSichtbarkeit(
   visibility: SichtbarkeitsStufe | undefined
 ): string {
   const norm = normalisiereSichtbarkeit(visibility);
+  if (norm === 'PRIVATE') return STANDARD_PRIVATE_FARBE;
   if (norm === 'STAFF_ONLY') return konfig.staffColor;
   if (norm === 'ALL_MEMBERS') return konfig.allMembersColor;
   if (norm.startsWith('GROUP:')) {
@@ -230,6 +234,7 @@ export function holeLabelFuerSichtbarkeit(
 ): string {
   const isEn = locale.toLowerCase().startsWith('en');
   const norm = normalisiereSichtbarkeit(visibility);
+  if (norm === 'PRIVATE') return isEn ? 'Private (only me)' : 'Privat (nur für mich)';
   if (norm === 'STAFF_ONLY') return isEn ? 'Staff / Admins only' : 'Staff & Admins';
   if (norm === 'ALL_MEMBERS') return isEn ? 'All Members' : 'Alle Mitglieder';
   if (norm.startsWith('GROUP:')) {
@@ -244,20 +249,26 @@ export function holeLabelFuerSichtbarkeit(
 
 /**
  * Prüft, ob eine Anmerkung (Notiz oder Einzeichnung) für den aktuellen Benutzer sichtbar ist.
- * - TEAM_ADMIN & STAFF sehen immer alle Gruppen.
- * - Ist das Farb-Sharing deaktiviert, sehen MEMBER alles außer STAFF_ONLY/COACHES_ONLY.
+ * - PRIVATE ist strikt nur für den eigenen Autor (`authorUuid === viewerUuid`) sichtbar — nie für Admins/Staff.
+ * - TEAM_ADMIN & STAFF sehen alle nicht-privaten Gruppen.
+ * - Ist das Farb-Sharing deaktiviert, sehen MEMBER alles außer PRIVATE & STAFF_ONLY.
  * - Ist das Farb-Sharing aktiv, sehen MEMBER ALL_MEMBERS sowie Gruppen aus ihrem ctx.userGroups.
  */
 export function istAnmerkungFuerBenutzerSichtbar(
   visibility: SichtbarkeitsStufe | undefined,
   teamRolle: TeamRolle | null | undefined,
   userGroups?: readonly string[],
-  sharingEnabled = true
+  sharingEnabled = true,
+  authorUuid?: string | null,
+  viewerUuid?: string | null
 ): boolean {
+  const ziel = normalisiereSichtbarkeit(visibility);
+  if (ziel === 'PRIVATE') {
+    return Boolean(authorUuid && viewerUuid && authorUuid === viewerUuid);
+  }
   if (istStaffOderAdminRolle(teamRolle)) {
     return true;
   }
-  const ziel = normalisiereSichtbarkeit(visibility);
   if (ziel === 'STAFF_ONLY') {
     return false;
   }
@@ -279,13 +290,18 @@ export function filtereTelestrationElementeFuerBenutzer(
   elements: readonly TelestrationElement[],
   teamRolle: TeamRolle | null | undefined,
   userGroups?: readonly string[],
-  sharingEnabled = true
+  sharingEnabled = true,
+  viewerUuid?: string | null
 ): TelestrationElement[] {
-  if (istStaffOderAdminRolle(teamRolle)) {
-    return [...elements];
-  }
   return elements.filter((el) =>
-    istAnmerkungFuerBenutzerSichtbar(el.visibility, teamRolle, userGroups, sharingEnabled)
+    istAnmerkungFuerBenutzerSichtbar(
+      el.visibility,
+      teamRolle,
+      userGroups,
+      sharingEnabled,
+      el.authorUuid,
+      viewerUuid
+    )
   );
 }
 

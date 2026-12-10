@@ -2,7 +2,7 @@
   "id": "video-analysis",
   "name": "Videoanalyse",
   "kurzbeschreibung": "Film Room, 25-fps-Telestration, Hudl-Breakdown & CSV-Import, Sync-Editor, Smart Playlists sowie vereinsweite Videoverwaltung.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "sdkVersion": "2.0",
   "minCoreVersion": "0.2.0",
   "author": "moritztw",
@@ -11,6 +11,7 @@
   "storagePrefix": "video",
   "permissions": [
     "db:plugin-schema",
+    "storage:user-rw",
     "storage:team-rw",
     "storage:club-rw",
     "share:public-links",
@@ -19,9 +20,16 @@
     "ui:club-panel",
     "ui:system-panel"
   ],
+  "entityRoutes": [
+    {
+      "entityType": "reel",
+      "routeSegment": "film-room",
+      "paramKey": "reelId"
+    }
+  ],
   "navigation": {
     "surface": "app",
-    "scopes": ["team", "club"],
+    "scopes": ["user", "team", "club"],
     "sidebarGroups": [
       {
         "id": "medien",

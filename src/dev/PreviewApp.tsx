@@ -19,6 +19,11 @@ import {
 } from '../services/annotationVisibility';
 import { STANDARD_HOTKEYS } from '../services/frameAndHotkeys';
 import { erstelleStandardTeamSchema } from '../services/taggingEngine';
+import {
+  erstelleDemoReelDetail,
+  erstelleDemoReelUebersicht,
+  istDemoReelId,
+} from '../services/demoFallback';
 import type {
   BenutzerVideoPraeferenzen,
   ClubReelUebersicht,
@@ -35,6 +40,7 @@ import type {
   TeamReelFreigabeEintrag,
   TeamTaggingSchema,
   VideoReelEintrag,
+  VideoShareEintrag,
 } from '../types/video';
 
 interface SpeicherZustand {
@@ -47,6 +53,7 @@ interface SpeicherZustand {
   prefs: BenutzerVideoPraeferenzen;
   playlists: SmartPlaylist[];
   shareLinks: Array<PublicShareLinkInfo & { token: string }>;
+  videoShares: VideoShareEintrag[];
 }
 
 const DEMO_CLUB: ClubKontext = {
@@ -149,6 +156,7 @@ function erstelleInitialSpeicher(): SpeicherZustand {
     },
     playlists: [],
     shareLinks: [],
+    videoShares: [],
   };
 }
 
@@ -157,12 +165,14 @@ type RollenPreset = 'CLUB_ADMIN' | 'TEAM_ADMIN' | 'STAFF' | 'MEMBER';
 export function PreviewApp() {
   const [speicher] = useState<SpeicherZustand>(() => erstelleInitialSpeicher());
   const [aktivesTeamId, setAktivesTeamId] = useState<string>(DEMO_TEAMS[0].id);
+  const [zeroStorageModus, setZeroStorageModus] = useState<boolean>(false);
   const [rollenPreset, setRollenPreset] = useState<RollenPreset>('CLUB_ADMIN');
   const [gruppenPreset, setGruppenPreset] = useState<'ALL' | 'Offense' | 'Defense' | 'Special Teams' | 'NONE'>('Offense');
   const [aktiveRoute, setAktiveRoute] = useState<string>('library');
   const [ansicht, setAnsicht] = useState<'plugin' | 'settings' | 'share'>('plugin');
   const [settingsZiel, setSettingsZiel] = useState<'account' | 'club' | 'system'>('club');
   const [shareToken, setShareToken] = useState<string | null>(null);
+  const [themeModus, setThemeModus] = useState<'light' | 'dark'>('light');
 
   const aktivesTeam = useMemo(
     () => DEMO_TEAMS.find((t) => t.id === aktivesTeamId) ?? DEMO_TEAMS[0],
@@ -190,6 +200,7 @@ export function PreviewApp() {
     effektiveTeamRolle,
     userGroups,
     isReadOnly,
+    zeroStorageModus,
   });
   kontextRef.current = {
     team: aktivesTeam,
@@ -197,6 +208,7 @@ export function PreviewApp() {
     effektiveTeamRolle,
     userGroups,
     isReadOnly,
+    zeroStorageModus,
   };
 
   // Öffentliche Share-Route & Mock-Presigned-PUT für Browser-Uploads abfangen
@@ -267,8 +279,14 @@ export function PreviewApp() {
 
   const apiFetch: ApiFetchFn = useCallback(
     async (subPfad, init) => {
-      const { team, clubRolle: curClubRolle, effektiveTeamRolle: curRolle, userGroups: curGroups, isReadOnly: curRo } =
-        kontextRef.current;
+      const {
+        team,
+        clubRolle: curClubRolle,
+        effektiveTeamRolle: curRolle,
+        userGroups: curGroups,
+        isReadOnly: curRo,
+        zeroStorageModus: curZeroStorage,
+      } = kontextRef.current;
       const method = (init?.method ?? 'GET').toUpperCase();
       const pfad = (subPfad.startsWith('/') ? subPfad : `/${subPfad}`).split('?')[0];
       const body = init?.body ? JSON.parse(String(init.body)) : {};
@@ -276,6 +294,24 @@ export function PreviewApp() {
       const istStaff = istStaffOderAdminRolle(curRolle);
       const schema = speicher.schemaByTeam[team.id] ?? erstelleStandardTeamSchema(team.id);
       const sharingKonfig = bereinigeAnmerkungsKonfig(schema.annotationSharing);
+      const previewStorageStatus = curZeroStorage
+        ? {
+            mode: 'ZERO_STORAGE_DEMO' as const,
+            canUpload: false,
+            ownerScope: `club:${DEMO_CLUB.id}` as const,
+            quotaBytes: 0,
+            usedBytes: 0,
+            istByoNode: false,
+            reason: 'Kein Speicher konfiguriert. Demo-Modus aktiv.',
+          }
+        : {
+            mode: 'ACTIVE' as const,
+            canUpload: true,
+            ownerScope: `club:${DEMO_CLUB.id}` as const,
+            quotaBytes: DEMO_CLUB.speicher.quotaBytes,
+            usedBytes: DEMO_CLUB.speicher.usedBytes,
+            istByoNode: false,
+          };
 
       const jsonRes = (data: unknown, status = 200) =>
         new Response(JSON.stringify(data), {
@@ -283,7 +319,15 @@ export function PreviewApp() {
           headers: { 'Content-Type': 'application/json' },
         });
 
-      // Prefs (immer erlaubt)
+      // Prefs & Storage-Status
+      if (method === 'GET' && pfad === '/storage/status') {
+        return jsonRes({
+          activeScope: { type: 'team', id: team.id },
+          storageStatus: previewStorageStatus,
+          isZeroStorageDemo: curZeroStorage,
+        });
+      }
+      if (method === 'GET' && pfad === '/shares/incoming') return jsonRes({ shares: [] });
       if (method === 'GET' && pfad === '/prefs') return jsonRes({ prefs: speicher.prefs });
       if (method === 'PUT' && pfad === '/prefs') {
         speicher.prefs = { ...speicher.prefs, ...body, updatedAt: new Date().toISOString() };
@@ -408,7 +452,7 @@ export function PreviewApp() {
         return jsonRes({ ok: true });
       }
 
-      // Reels auflisten (inkl. Club-Wide & Selected Teams #10)
+      // Reels auflisten (inkl. Club-Wide, Selected Teams & Zero-Storage-Demo)
       if (method === 'GET' && pfad === '/reels') {
         const sichtbar: VideoReelEintrag[] = [];
         for (const r of speicher.reels) {
@@ -442,7 +486,14 @@ export function PreviewApp() {
             canManageSharing: !curRo && (istClubAdmin || (isOwnerTeam && istStaff)),
           });
         }
-        return jsonRes({ reels: sichtbar });
+        if (curZeroStorage && sichtbar.length === 0) {
+          sichtbar.push(erstelleDemoReelUebersicht(team.id, `club:${DEMO_CLUB.id}`));
+        }
+        return jsonRes({
+          reels: sichtbar,
+          storageStatus: previewStorageStatus,
+          isZeroStorageDemo: curZeroStorage,
+        });
       }
 
       // Reel erstellen
@@ -614,6 +665,41 @@ export function PreviewApp() {
         }
       }
 
+      // Direkte Video-Shares (#13)
+      const directSharesMatch = pfad.match(/^\/reels\/([^/]+)\/shares$/);
+      if (directSharesMatch) {
+        const reelId = decodeURIComponent(directSharesMatch[1]);
+        if (method === 'GET') {
+          return jsonRes({ shares: speicher.videoShares.filter((s) => s.reelId === reelId) });
+        }
+        if (method === 'POST') {
+          const neu: VideoShareEintrag = {
+            id: `vsh-${Date.now()}`,
+            reelId,
+            targetScope: body.targetScope,
+            targetLabel: body.targetLabel ?? null,
+            permissions: Array.isArray(body.permissions) ? body.permissions : ['video:view'],
+            allowedFields: Array.isArray(body.allowedFields) ? body.allowedFields : null,
+            grantedByUserId: DEMO_USER.uuid,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          speicher.videoShares = [
+            neu,
+            ...speicher.videoShares.filter(
+              (s) => !(s.reelId === reelId && s.targetScope === neu.targetScope)
+            ),
+          ];
+          return jsonRes({ share: neu }, 201);
+        }
+      }
+      const directShareItemMatch = pfad.match(/^\/reels\/([^/]+)\/shares\/([^/]+)$/);
+      if (directShareItemMatch && method === 'DELETE') {
+        const shareId = decodeURIComponent(directShareItemMatch[2]);
+        speicher.videoShares = speicher.videoShares.filter((s) => s.id !== shareId);
+        return jsonRes({ ok: true });
+      }
+
       const revokeMatch = pfad.match(/^\/share-links\/([^/]+)$/);
       if (revokeMatch && method === 'DELETE') {
         const linkId = decodeURIComponent(revokeMatch[1]);
@@ -741,6 +827,9 @@ export function PreviewApp() {
       if (reelMatch) {
         const reelId = decodeURIComponent(reelMatch[1]);
         if (method === 'GET') {
+          if (istDemoReelId(reelId)) {
+            return jsonRes(erstelleDemoReelDetail(team.id, `club:${DEMO_CLUB.id}`));
+          }
           const reel = speicher.reels.find((r) => r.id === reelId);
           if (!reel) return jsonRes({ fehler: 'Nicht gefunden.' }, 404);
           const isOwnerTeam = reel.teamId === team.id;
@@ -1014,8 +1103,11 @@ export function PreviewApp() {
   const OeffentlicheAnsicht = plugin.OeffentlicheAnsicht;
 
   return (
-    <div className="min-h-screen bg-sl-canvas text-sl-primary flex flex-col">
-      <header className="sticky top-0 z-30 border-b border-sl-border bg-sl-canvas/95 backdrop-blur-sm">
+    <div
+      data-theme={themeModus}
+      className="min-h-screen bg-sl-canvas text-sl-primary flex flex-col"
+    >
+      <header className="sticky top-0 z-30 border-b border-sl-border bg-sl-topbar/95 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-4 px-5">
           <div className="flex items-center gap-2.5 shrink-0">
             <span className="font-display text-base font-bold text-sl-heading">
@@ -1028,6 +1120,24 @@ export function PreviewApp() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={() => setZeroStorageModus((v) => !v)}
+              className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                zeroStorageModus
+                  ? 'border-sl-accent bg-sl-accent/15 text-sl-accent'
+                  : 'border-sl-border bg-sl-surface text-sl-heading hover:bg-sl-elevated'
+              }`}
+            >
+              {zeroStorageModus ? 'Zero-Storage: Aktiv' : 'Zero-Storage: Aus'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setThemeModus((m) => (m === 'light' ? 'dark' : 'light'))}
+              className="rounded-md border border-sl-border bg-sl-surface px-2.5 py-1 text-xs font-medium text-sl-heading hover:bg-sl-elevated whitespace-nowrap"
+            >
+              {themeModus === 'light' ? 'Hell' : 'Dunkel'}
+            </button>
             <select
               aria-label="Team wählen"
               value={aktivesTeamId}

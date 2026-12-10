@@ -16,6 +16,7 @@ import type {
   FrameTelestration,
   PlayEintrag,
   PluginSaisonEintrag,
+  ScopeSpeicherInfo,
   SmartPlaylist,
   TeamTaggingSchema,
   VideoReelEintrag,
@@ -26,6 +27,8 @@ interface VideoAnalysisContextWert {
   reels: VideoReelEintrag[];
   laedtReels: boolean;
   fehler: string | null;
+  storageStatus: ScopeSpeicherInfo | null;
+  isZeroStorageDemo: boolean;
   seasons: PluginSaisonEintrag[];
   gewaehlteSaison: string;
   clubTeams: ClubTeamInfo[];
@@ -43,7 +46,7 @@ interface VideoAnalysisContextWert {
   setUploadModalOffen: (offen: boolean) => void;
   setAktiverPlaylistFilterIds: (ids: string[] | null) => void;
   setFehler: (msg: string | null) => void;
-  ladeBasisDaten: (teamId: string, season: string, userUuid: string) => Promise<void>;
+  ladeBasisDaten: (scopeId: string, season: string, userUuid: string) => Promise<void>;
   oeffneReel: (reelId: string) => Promise<void>;
   aktualisierePlaysLokal: (updater: (alt: PlayEintrag[]) => PlayEintrag[]) => void;
   aktualisiereTelestrationsLokal: (
@@ -70,6 +73,8 @@ export function VideoAnalysisProvider({
   const [reels, setReels] = useState<VideoReelEintrag[]>([]);
   const [laedtReels, setLaedtReels] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
+  const [storageStatus, setStorageStatus] = useState<ScopeSpeicherInfo | null>(null);
+  const [isZeroStorageDemo, setIsZeroStorageDemo] = useState(false);
   const [seasons, setSeasons] = useState<PluginSaisonEintrag[]>([]);
   const [gewaehlteSaison, setGewaehlteSaison] = useState<string>('ALL');
   const [clubTeams, setClubTeams] = useState<ClubTeamInfo[]>([]);
@@ -84,19 +89,43 @@ export function VideoAnalysisProvider({
   const [aktiverPlaylistFilterIds, setAktiverPlaylistFilterIds] = useState<string[] | null>(null);
 
   const ladeBasisDaten = useCallback(
-    async (teamId: string, season: string, userUuid: string) => {
+    async (scopeId: string, season: string, userUuid: string) => {
       setLaedtReels(true);
       setFehler(null);
       try {
         const [reelsRes, schemaRes, prefsRes, plRes, seasonsRes, clubTeamsRes] = await Promise.all([
           api.holeReels(season),
-          api.holeSchema(),
-          api.holePraeferenzen(),
-          api.holePlaylists(season),
+          api.holeSchema().catch(() => ({ schema: erstelleStandardTeamSchema(scopeId) })),
+          api.holePraeferenzen().catch(() => ({
+            prefs: {
+              userUuid,
+              hotkeys: STANDARD_HOTKEYS,
+              defaultCorner: 'top-right' as const,
+              defaultPlaybackRate: 1,
+              autoStopEnabled: true,
+              updatedAt: new Date().toISOString(),
+            },
+          })),
+          api.holePlaylists(season).catch(() => ({ playlists: [] as SmartPlaylist[] })),
           api.holeSaisons().catch(() => ({ seasons: [] as PluginSaisonEintrag[] })),
           api.holeClubTeams().catch(() => ({ teams: [] as ClubTeamInfo[] })),
         ]);
         setReels(reelsRes.reels);
+        if (reelsRes.storageStatus) {
+          setStorageStatus(reelsRes.storageStatus);
+          setIsZeroStorageDemo(
+            Boolean(reelsRes.isZeroStorageDemo || reelsRes.storageStatus.mode === 'ZERO_STORAGE_DEMO')
+          );
+        } else {
+          const statusFallback = await api.holeStorageStatus().catch(() => null);
+          setStorageStatus(statusFallback?.storageStatus ?? null);
+          setIsZeroStorageDemo(
+            Boolean(
+              statusFallback?.isZeroStorageDemo ||
+                statusFallback?.storageStatus?.mode === 'ZERO_STORAGE_DEMO'
+            )
+          );
+        }
         setTeamSchema(schemaRes.schema);
         setUserPrefs(prefsRes.prefs);
         setPlaylists(plRes.playlists);
@@ -104,7 +133,7 @@ export function VideoAnalysisProvider({
         setClubTeams(clubTeamsRes.teams);
       } catch (err) {
         setFehler(err instanceof Error ? err.message : 'Fehler beim Laden der Videodaten.');
-        setTeamSchema((alt) => alt ?? erstelleStandardTeamSchema(teamId));
+        setTeamSchema((alt) => alt ?? erstelleStandardTeamSchema(scopeId));
         setUserPrefs(
           (alt) =>
             alt ?? {
@@ -146,6 +175,8 @@ export function VideoAnalysisProvider({
         reels,
         laedtReels,
         fehler,
+        storageStatus,
+        isZeroStorageDemo,
         seasons,
         gewaehlteSaison,
         clubTeams,

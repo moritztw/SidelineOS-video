@@ -12,7 +12,11 @@ declare module '@sidelineos/plugin-sdk' {
   export type TeamRolle = 'TEAM_ADMIN' | 'STAFF' | 'MEMBER';
   export type MitgliedschaftStatus = 'ACTIVE' | 'PENDING' | 'SUSPENDED';
   export type TeamStatus = 'ACTIVE' | 'ARCHIVED';
-  export type ScopeTyp = 'club' | 'team';
+  export type ScopeTyp = 'user' | 'club' | 'team';
+  export interface ActiveScope {
+    type: ScopeTyp;
+    id: string;
+  }
   export type NotificationPrioritaet = 'info' | 'warning' | 'urgent';
 
   export const SIDELINE_SDK_VERSION: '2.0';
@@ -24,6 +28,7 @@ declare module '@sidelineos/plugin-sdk' {
     vollerName: string;
     email: string;
     istSysadmin: boolean;
+    speicher?: ClubSpeicherStatus;
     preferredLocale: UnterstuetzteSprache;
     preferredTheme?: string;
     metadata: Record<string, unknown>;
@@ -32,6 +37,16 @@ declare module '@sidelineos/plugin-sdk' {
 
   export interface ClubSpeicherStatus {
     nodeId: string;
+    istByoNode?: boolean;
+    quotaBytes: number | null;
+    usedBytes: number;
+    softLimitPercent: number;
+    auslastungProzent: number | null;
+    softLimitErreicht: boolean;
+    hardLimitErreicht: boolean;
+  }
+
+  export interface TeamSpeicherStatus {
     quotaBytes: number | null;
     usedBytes: number;
     softLimitPercent: number;
@@ -56,6 +71,7 @@ declare module '@sidelineos/plugin-sdk' {
     name: string;
     status: TeamStatus;
     akzentFarbe: string;
+    speicher?: TeamSpeicherStatus;
     metadata: Record<string, unknown>;
     erstelltAm: string;
   }
@@ -138,23 +154,28 @@ declare module '@sidelineos/plugin-sdk' {
 
   export type StandardPluginPermission =
     | 'db:plugin-schema'
+    | 'storage:user-rw'
     | 'storage:team-rw'
     | 'storage:club-rw'
     | 'notifications:send'
     | 'notifications:channel'
     | 'share:public-links'
     | 'theme:presets'
+    | 'ui:home-widget'
+    | 'ui:profile-tab'
     | 'ui:account-panel'
     | 'ui:club-panel'
     | 'ui:system-panel';
 
   export type PrivilegiertePluginPermission =
     | 'storage:provider'
+    | 'storage:driver'
     | 'core:org-manage'
     | 'core:users-manage'
     | 'core:plugins-manage'
     | 'core:storage-quota-manage'
     | 'core:storage-nodes-manage'
+    | 'public:routes'
     | 'dev:git-install';
 
   export type PluginPermission = StandardPluginPermission | PrivilegiertePluginPermission;
@@ -165,7 +186,7 @@ declare module '@sidelineos/plugin-sdk' {
   ): permission is PrivilegiertePluginPermission;
 
   export type PluginSurfaceTyp = 'app' | 'headless' | 'system';
-  export type PluginScopeEbene = 'club' | 'team' | 'global';
+  export type PluginScopeEbene = 'user' | 'club' | 'team' | 'global';
   export type SettingsPanelZiel = 'account' | 'club' | 'system';
 
   export interface PluginSidebarItem {
@@ -200,6 +221,12 @@ declare module '@sidelineos/plugin-sdk' {
     settingsPanels?: PluginSettingsPanelDef[];
   }
 
+  export interface PluginEntityRouteDef {
+    entityType: string;
+    routeSegment: string;
+    paramKey?: string;
+  }
+
   export interface PluginManifest {
     id: PluginId;
     name: string;
@@ -214,6 +241,7 @@ declare module '@sidelineos/plugin-sdk' {
     repositoryUrl?: string;
     author?: string;
     themes?: PluginThemePreset[];
+    entityRoutes?: PluginEntityRouteDef[];
   }
 
   export interface StorageMultipartPartRef {
@@ -495,6 +523,7 @@ declare module '@sidelineos/plugin-sdk' {
 
   export interface PluginLaufzeitKontext {
     pluginId: PluginId;
+    activeScope?: ActiveScope;
     club: ClubKontext | null;
     team: TeamKontext | null;
     isReadOnly: boolean;
@@ -504,6 +533,7 @@ declare module '@sidelineos/plugin-sdk' {
     userGroups: string[];
     activeView: string;
     navigateToView: (routeSegment: string) => void;
+    navigateToUri?: (sidelineUri: string) => boolean;
     locale: UnterstuetzteSprache;
     apiBaseUrl: string;
     apiFetch: (subPfad: string, init?: RequestInit) => Promise<Response>;
@@ -547,7 +577,7 @@ declare module '@sidelineos/plugin-sdk' {
   export interface PluginBackendAnfrage {
     method: string;
     path: string;
-    scope: 'team' | 'club' | 'system';
+    scope: 'user' | 'team' | 'club' | 'system';
     params: Record<string, string>;
     query: Record<string, unknown>;
     body: unknown;
@@ -567,6 +597,7 @@ declare module '@sidelineos/plugin-sdk' {
     coreAdmin?: PluginCoreAdminScope;
     user: BenutzerKonto;
     locale: UnterstuetzteSprache;
+    activeScope?: ActiveScope;
     club: ClubKontext | null;
     team: TeamKontext | null;
     isReadOnly: boolean;
@@ -582,6 +613,11 @@ declare module '@sidelineos/plugin-sdk' {
     manifest: PluginManifest;
     getSignedDownloadUrlForTeam?: (params: {
       teamId: string;
+      objectPath: string;
+      expiresInSeconds?: number;
+    }) => Promise<{ url: string; key: string; expiresIn: number }>;
+    getSignedDownloadUrlForUser?: (params: {
+      userUuid: string;
       objectPath: string;
       expiresInSeconds?: number;
     }) => Promise<{ url: string; key: string; expiresIn: number }>;

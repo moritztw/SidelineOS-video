@@ -13,6 +13,7 @@ import type {
   QuellenModus,
   ReelAccessMode,
   ReelShareScope,
+  ScopeSpeicherInfo,
   SichtbarkeitsStufe,
   SmartPlaylist,
   TaggingFeldKonfig,
@@ -20,6 +21,8 @@ import type {
   TelestrationElement,
   VideoKategorie,
   VideoReelEintrag,
+  VideoShareEintrag,
+  VideoSharePermission,
 } from '../types/video';
 
 export type ApiFetchFn = (subPfad: string, init?: RequestInit) => Promise<Response>;
@@ -104,8 +107,20 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       });
     },
 
-    // --- Team-Reels ---
-    holeReels(season: string): Promise<{ reels: VideoReelEintrag[] }> {
+    // --- Speicher- & Zero-Storage-Status (#13) ---
+    holeStorageStatus(): Promise<{
+      storageStatus: ScopeSpeicherInfo;
+      isZeroStorageDemo: boolean;
+    }> {
+      return callApi(apiFetch, '/storage/status');
+    },
+
+    // --- Reels (User-, Team- & Club-Scope inkl. Zero-Storage-Demo) ---
+    holeReels(season: string): Promise<{
+      reels: VideoReelEintrag[];
+      storageStatus?: ScopeSpeicherInfo;
+      isZeroStorageDemo?: boolean;
+    }> {
       return callApi(apiFetch, `/reels?season=${encodeURIComponent(season)}`);
     },
 
@@ -465,6 +480,61 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       return callApi(apiFetch, `/share-links/${encodeURIComponent(linkId)}`, {
         method: 'DELETE',
       });
+    },
+
+    // --- Granulare Zero-Copy-Shares (mod_video_shares, vorbereitet für Nutzer-zu-Nutzer #13) ---
+    holeVideoShares(reelId: string): Promise<{ shares: VideoShareEintrag[] }> {
+      return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/shares`);
+    },
+
+    speichereVideoShare(
+      reelId: string,
+      payload: {
+        targetScope: string;
+        targetLabel?: string;
+        permissions: VideoSharePermission[];
+        allowedFields?: string[] | null;
+      }
+    ): Promise<{ share: VideoShareEintrag }> {
+      return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/shares`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+
+    aktualisiereVideoShare(
+      reelId: string,
+      shareId: string,
+      patch: {
+        targetLabel?: string;
+        permissions?: VideoSharePermission[];
+        allowedFields?: string[] | null;
+      }
+    ): Promise<{ ok: boolean }> {
+      return callApi(
+        apiFetch,
+        `/reels/${encodeURIComponent(reelId)}/shares/${encodeURIComponent(shareId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        }
+      );
+    },
+
+    entferneVideoShare(reelId: string, shareId: string): Promise<{ ok: boolean }> {
+      return callApi(
+        apiFetch,
+        `/reels/${encodeURIComponent(reelId)}/shares/${encodeURIComponent(shareId)}`,
+        {
+          method: 'DELETE',
+        }
+      );
+    },
+
+    holeEingehendeShares(): Promise<{
+      incoming: Array<{ share: VideoShareEintrag; reel: VideoReelEintrag }>;
+    }> {
+      return callApi(apiFetch, '/shares/incoming');
     },
 
     // --- Storage Presign / Multipart Upload (SDK v2.0 ctx.storage inkl. fileSizeBytes Quota) ---

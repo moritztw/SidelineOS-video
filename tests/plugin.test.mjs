@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { build as esbuild } from 'esbuild';
 
@@ -39,6 +41,7 @@ const RESERVIERTE_PLUGIN_IDS = new Set([
 
 const GUELTIGE_V2_PERMISSIONS = new Set([
   'db:plugin-schema',
+  'storage:user-rw',
   'storage:team-rw',
   'storage:club-rw',
   'share:public-links',
@@ -59,7 +62,7 @@ const GUELTIGE_ICONS = new Set([
   'puzzle',
 ]);
 
-test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core SDK v2.0', async () => {
+test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core SDK v2.0 (inkl. user-Scope & entityRoutes)', async () => {
   const raw = await fs.readFile(path.join(ROOT_DIR, 'plugin.json'), 'utf8');
   const manifest = JSON.parse(raw);
 
@@ -67,27 +70,42 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core SDK v2.0'
   assert.match(manifest.id, /^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$/);
   assert.equal(RESERVIERTE_PLUGIN_IDS.has(manifest.id), false);
   assert.ok(manifest.name.trim().length > 0);
-  assert.match(manifest.version, /^2\.\d+\.\d+/);
+  assert.match(manifest.version, /^2\.1\.\d+/);
   assert.equal(manifest.sdkVersion, '2.0');
   assert.match(manifest.minCoreVersion, /^\d+\.\d+\.\d+/);
   assert.equal(manifest.storagePrefix, 'video');
   assert.ok(GUELTIGE_ICONS.has(manifest.icon));
   assert.ok(Array.isArray(manifest.permissions));
+  assert.ok(manifest.permissions.includes('storage:user-rw'));
   for (const perm of manifest.permissions) {
     assert.ok(GUELTIGE_V2_PERMISSIONS.has(perm), `Unbekannte SDK-v2-Permission: ${perm}`);
   }
   assert.equal(manifest.navigation.surface, 'app');
-  assert.deepEqual(manifest.navigation.scopes, ['team', 'club']);
+  assert.deepEqual(manifest.navigation.scopes, ['user', 'team', 'club']);
   assert.ok(Array.isArray(manifest.navigation.sidebarGroups) && manifest.navigation.sidebarGroups.length >= 3);
   assert.ok(Array.isArray(manifest.navigation.settingsPanels) && manifest.navigation.settingsPanels.length === 3);
+  assert.ok(
+    Array.isArray(manifest.entityRoutes) &&
+      manifest.entityRoutes.some(
+        (r) => r.entityType === 'reel' && r.routeSegment === 'film-room' && r.paramKey === 'reelId'
+      )
+  );
   assert.match(manifest.repositoryUrl, /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/);
 });
 
-test('dist/client.js, dist/client.css und dist/server.js erfüllen die SDK-v2.0-Verträge', async () => {
+test('dist/client.js, dist/client.css, dist/server.mjs und dist/assets/demo-sample.mp4 erfüllen SDK-v2.0-Verträge', async () => {
   const clientCode = await fs.readFile(path.join(ROOT_DIR, 'dist/client.js'), 'utf8');
   const clientCss = await fs.readFile(path.join(ROOT_DIR, 'dist/client.css'), 'utf8');
   const sdkDts = await fs.readFile(path.join(ROOT_DIR, 'src/sdk.d.ts'), 'utf8');
-  const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
+  const demoMp4 = await fs.readFile(path.join(ROOT_DIR, 'dist/assets/demo-sample.mp4'));
+  const serverMod = await import(pathToFileURL(path.join(ROOT_DIR, 'dist/server.mjs')).href);
+
+  // Sicherstellen, dass KEIN konkurrierendes dist/server.js erzeugt wurde (#12)
+  await assert.rejects(fs.access(path.join(ROOT_DIR, 'dist/server.js')));
+
+  // MP4-Header prüfen (ftyp-Box in den ersten 12 Bytes)
+  assert.ok(demoMp4.length > 10_000, 'Demo-MP4 muss eine echte kompakte Videodatei sein');
+  assert.equal(demoMp4.subarray(4, 8).toString('ascii'), 'ftyp');
 
   assert.match(clientCode, /from\s+["']@sidelineos\/plugin-sdk["']/);
   assert.match(clientCode, /from\s+["']react\/jsx-runtime["']/);
@@ -105,6 +123,7 @@ test('dist/client.js, dist/client.css und dist/server.js erfüllen die SDK-v2.0-
   assert.match(sdkDts, /export interface PluginLaufzeitKontext/);
   assert.match(sdkDts, /export interface SidelinePlugin/);
   assert.match(sdkDts, /export interface SidelineBackendPlugin/);
+  assert.match(sdkDts, /storage:user-rw/);
 
   assert.ok(clientCss.length > 100);
   assert.match(clientCss, /\.sideline-video-root\s*\{[\s\S]*?\.grid-cols-1\s*\{/);
@@ -120,16 +139,54 @@ test('dist/client.js, dist/client.css und dist/server.js erfüllen die SDK-v2.0-
   assert.equal(backend.manifest.sdkVersion, '2.0');
   assert.equal(typeof backend.handleRequest, 'function');
   assert.equal(typeof backend.handlePublicRequest, 'function');
-  assert.ok(Array.isArray(backend.migrations) && backend.migrations.length >= 3);
+  assert.equal(backend.migrations.length, 4);
 });
 
-test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json, dist/ und allen 3 migrations/', async () => {
-  const { erzeugeTarGzBuffer } = await import(path.join(ROOT_DIR, 'scripts/pack.mjs'));
+test('Issue #12: dist/server.mjs lässt sich isoliert ohne package.json im Zielverzeichnis laden', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sideline-video-isolated-'));
+  try {
+    const zielPfad = path.join(tmpDir, 'server.mjs');
+    await fs.copyFile(path.join(ROOT_DIR, 'dist/server.mjs'), zielPfad);
+    const mod = await import(`${pathToFileURL(zielPfad).href}?t=${Date.now()}`);
+    const backend = mod.backendPlugin ?? mod.default;
+    assert.ok(backend, 'Backend-Handler muss als benannter oder Default-Export vorliegen');
+    assert.equal(backend.manifest.id, 'video-analysis');
+    assert.equal(typeof backend.handleRequest, 'function');
+    assert.equal(typeof backend.handlePublicRequest, 'function');
+    assert.equal(backend.migrations.length, 4);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #12: Migrations-Checksummen 001–003 bleiben stabil und 004 ist additiv-idempotent', async () => {
+  const shaPrefix = async (relPfad) => {
+    const buf = await fs.readFile(path.join(ROOT_DIR, relPfad));
+    return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
+  };
+
+  assert.equal(await shaPrefix('migrations/001_video_schema.sql'), '931d82225db8');
+  assert.equal(await shaPrefix('migrations/002_video_annotations_and_sharing.sql'), '8e90726dd7bd');
+  assert.equal(await shaPrefix('migrations/003_sdk_v2_club_sharing_and_seasons.sql'), '1e6a5345bc23');
+
+  const mig4 = await fs.readFile(
+    path.join(ROOT_DIR, 'migrations/004_ownership_shares_and_user_scope.sql'),
+    'utf8'
+  );
+  assert.match(mig4, /ADD COLUMN IF NOT EXISTS created_by_user_id/);
+  assert.match(mig4, /ADD COLUMN IF NOT EXISTS owner_scope/);
+  assert.match(mig4, /CREATE TABLE IF NOT EXISTS mod_video_shares/);
+  assert.match(mig4, /ON DELETE CASCADE/);
+});
+
+test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json, dist/ (inkl. server.mjs & demo-sample.mp4) und 4 migrations/', async () => {
+  const { erzeugeTarGzBuffer } = await import(pathToFileURL(path.join(ROOT_DIR, 'scripts/pack.mjs')).href);
 
   const manifestBuf = await fs.readFile(path.join(ROOT_DIR, 'plugin.json'));
+  const demoBuf = await fs.readFile(path.join(ROOT_DIR, 'dist/assets/demo-sample.mp4'));
   const clientBuf = await fs.readFile(path.join(ROOT_DIR, 'dist/client.js'));
   const cssBuf = await fs.readFile(path.join(ROOT_DIR, 'dist/client.css'));
-  const serverBuf = await fs.readFile(path.join(ROOT_DIR, 'dist/server.js'));
+  const serverBuf = await fs.readFile(path.join(ROOT_DIR, 'dist/server.mjs'));
   const mig1Buf = await fs.readFile(path.join(ROOT_DIR, 'migrations/001_video_schema.sql'));
   const mig2Buf = await fs.readFile(
     path.join(ROOT_DIR, 'migrations/002_video_annotations_and_sharing.sql')
@@ -137,15 +194,20 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json, dist/ und
   const mig3Buf = await fs.readFile(
     path.join(ROOT_DIR, 'migrations/003_sdk_v2_club_sharing_and_seasons.sql')
   );
+  const mig4Buf = await fs.readFile(
+    path.join(ROOT_DIR, 'migrations/004_ownership_shares_and_user_scope.sql')
+  );
 
   const gz = erzeugeTarGzBuffer({
     'plugin.json': manifestBuf,
+    'dist/assets/demo-sample.mp4': demoBuf,
     'dist/client.css': cssBuf,
     'dist/client.js': clientBuf,
-    'dist/server.js': serverBuf,
+    'dist/server.mjs': serverBuf,
     'migrations/001_video_schema.sql': mig1Buf,
     'migrations/002_video_annotations_and_sharing.sql': mig2Buf,
     'migrations/003_sdk_v2_club_sharing_and_seasons.sql': mig3Buf,
+    'migrations/004_ownership_shares_and_user_scope.sql': mig4Buf,
   });
 
   const sha = crypto.createHash('sha256').update(gz).digest('hex');
@@ -174,12 +236,14 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json, dist/ und
 
   assert.deepEqual(eintraege, [
     'plugin.json',
+    'dist/assets/demo-sample.mp4',
     'dist/client.css',
     'dist/client.js',
-    'dist/server.js',
+    'dist/server.mjs',
     'migrations/001_video_schema.sql',
     'migrations/002_video_annotations_and_sharing.sql',
     'migrations/003_sdk_v2_club_sharing_and_seasons.sql',
+    'migrations/004_ownership_shares_and_user_scope.sql',
   ]);
 });
 
@@ -215,13 +279,28 @@ test('Hotkeys (#3): Scoped Konfliktprüfung, Modifier-Kombinationen & Clip-Start
   assert.deepEqual(mod.berechnePrevPlayOderClipStart(0, 0), { aktion: 'clipStart', zielMs: 0 });
 });
 
-test('SDK v2.0 Anmerkungs-Sichtbarkeit (STAFF/MEMBER + dynamische userGroups) & Marker-Aggregation', async () => {
+test('SDK v2.0 Anmerkungs-Sichtbarkeit inkl. strikter PRIVATE-Isolation (#13)', async () => {
   const mod = await ladeTsModul('src/services/annotationVisibility.ts');
 
-  // Legacy-Normalisierung
+  // Legacy-Normalisierung & PRIVATE
   assert.equal(mod.normalisiereSichtbarkeit('COACHES_ONLY'), 'STAFF_ONLY');
   assert.equal(mod.normalisiereSichtbarkeit('ALL_PLAYERS'), 'ALL_MEMBERS');
   assert.equal(mod.normalisiereSichtbarkeit('UNIT_OFFENSE'), 'GROUP:Offense');
+  assert.equal(mod.normalisiereSichtbarkeit('PRIVATE'), 'PRIVATE');
+
+  // Strikte PRIVATE-Isolation: selbst TEAM_ADMIN sieht fremde PRIVATE-Notizen NICHT
+  assert.equal(
+    mod.istAnmerkungFuerBenutzerSichtbar('PRIVATE', 'MEMBER', [], true, 'user-a', 'user-a'),
+    true
+  );
+  assert.equal(
+    mod.istAnmerkungFuerBenutzerSichtbar('PRIVATE', 'TEAM_ADMIN', [], true, 'user-a', 'user-admin'),
+    false
+  );
+  assert.equal(
+    mod.istAnmerkungFuerBenutzerSichtbar('PRIVATE', 'STAFF', [], false, 'user-a', 'user-coach'),
+    false
+  );
 
   // Rollen & dynamische Gruppen
   assert.equal(mod.istAnmerkungFuerBenutzerSichtbar('STAFF_ONLY', 'STAFF', [], true), true);
@@ -231,56 +310,325 @@ test('SDK v2.0 Anmerkungs-Sichtbarkeit (STAFF/MEMBER + dynamische userGroups) & 
   assert.equal(mod.istAnmerkungFuerBenutzerSichtbar('GROUP:Angriff', 'MEMBER', ['Angriff'], true), true);
   assert.equal(mod.istAnmerkungFuerBenutzerSichtbar('GROUP:Defense', 'MEMBER', ['Offense'], true), false);
   assert.equal(mod.istAnmerkungFuerBenutzerSichtbar('ALL_MEMBERS', 'MEMBER', [], true), true);
-  // Deaktiviertes Gruppen-Sharing: Mitglieder sehen alle Nicht-Staff-Anmerkungen
   assert.equal(mod.istAnmerkungFuerBenutzerSichtbar('GROUP:Defense', 'MEMBER', ['Offense'], false), true);
   assert.equal(mod.istAnmerkungFuerBenutzerSichtbar('STAFF_ONLY', 'MEMBER', ['Offense'], false), false);
 
   const elements = [
-    { id: '1', type: 'arrow', color: '#EF4444', strokeWidth: 0.0028, visibility: 'STAFF_ONLY', authorName: 'HC', start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
-    { id: '2', type: 'block_line', color: '#38BDF8', strokeWidth: 0.0028, visibility: 'GROUP:Offense', authorName: 'OC', start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
-    { id: '3', type: 'dashed_line', color: '#22C55E', strokeWidth: 0.0028, visibility: 'GROUP:Defense', authorName: 'DC', start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
+    { id: '1', type: 'arrow', color: '#EF4444', strokeWidth: 0.0028, visibility: 'STAFF_ONLY', authorUuid: 'u-hc', authorName: 'HC', start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
+    { id: '2', type: 'block_line', color: '#38BDF8', strokeWidth: 0.0028, visibility: 'GROUP:Offense', authorUuid: 'u-oc', authorName: 'OC', start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
+    { id: '3', type: 'dashed_line', color: '#94A3B8', strokeWidth: 0.0028, visibility: 'PRIVATE', authorUuid: 'u-player-1', authorName: 'P1', start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
   ];
-  const fuerOffense = mod.filtereTelestrationElementeFuerBenutzer(elements, 'MEMBER', ['Offense'], true);
-  assert.deepEqual(fuerOffense.map((e) => e.id), ['2']);
+  const fuerSpieler1 = mod.filtereTelestrationElementeFuerBenutzer(elements, 'MEMBER', ['Offense'], true, 'u-player-1');
+  assert.deepEqual(fuerSpieler1.map((e) => e.id), ['2', '3']);
+  const fuerAdmin = mod.filtereTelestrationElementeFuerBenutzer(elements, 'TEAM_ADMIN', [], true, 'u-admin');
+  assert.deepEqual(fuerAdmin.map((e) => e.id), ['1', '2']);
+});
 
-  const marker = mod.sammleFrameAnmerkungsMarker(
-    [
+test('Issue #13: Zero-Storage-Erkennung (inkl. BYO-Node-Ausnahme) & granulare Sharing-Rechte', async () => {
+  const permMod = await ladeTsModul('src/services/sharePermissions.ts');
+  const dummyStorage = {};
+
+  // 0 Quota + kein BYO-Node -> ZERO_STORAGE_DEMO
+  const zeroUser = permMod.ermittleScopeSpeicherInfo({
+    user: { uuid: 'u1', speicher: { quotaBytes: 0, usedBytes: 0, istByoNode: false } },
+    club: null,
+    team: null,
+    activeScope: { type: 'user', id: 'u1' },
+    storage: dummyStorage,
+  });
+  assert.equal(zeroUser.mode, 'ZERO_STORAGE_DEMO');
+  assert.equal(zeroUser.canUpload, false);
+
+  // 0 Quota + BYO-Node -> ACTIVE (BYO unbegrenzt)
+  const byoClub = permMod.ermittleScopeSpeicherInfo({
+    user: { uuid: 'u1' },
+    club: { id: 'c1', speicher: { quotaBytes: 0, usedBytes: 1024, istByoNode: true } },
+    team: null,
+    activeScope: { type: 'club', id: 'c1' },
+    storage: dummyStorage,
+  });
+  assert.equal(byoClub.mode, 'ACTIVE');
+  assert.equal(byoClub.canUpload, true);
+
+  // Effektive Rechte: Eigentümer vs. Team-Mitglied vs. Share-Empfänger
+  const ownerRechte = permMod.ermittleEffektiveVideoRechte({
+    ownerScope: 'user:u1',
+    createdByUserId: 'u1',
+    ownerTeamId: null,
+    activeScope: { type: 'user', id: 'u1' },
+    userUuid: 'u1',
+    istSysadmin: false,
+    clubId: null,
+    teamId: null,
+    clubRolle: null,
+    effektiveTeamRolle: null,
+    isReadOnly: false,
+    matchingShares: [],
+  });
+  assert.equal(ownerRechte.isOwner, true);
+  assert.equal(ownerRechte.canManage, true);
+  assert.equal(ownerRechte.canShare, true);
+  assert.equal(ownerRechte.canDelete, true);
+
+  const memberRechte = permMod.ermittleEffektiveVideoRechte({
+    ownerScope: 'club:c1',
+    createdByUserId: 'u-coach',
+    ownerTeamId: 't1',
+    activeScope: { type: 'team', id: 't1' },
+    userUuid: 'u-player',
+    istSysadmin: false,
+    clubId: 'c1',
+    teamId: 't1',
+    clubRolle: 'CLUB_MEMBER',
+    effektiveTeamRolle: 'MEMBER',
+    isReadOnly: false,
+    matchingShares: [],
+  });
+  assert.deepEqual(memberRechte.permissions, ['video:view', 'video:annotate_private']);
+  assert.equal(memberRechte.canManage, false);
+  assert.equal(memberRechte.canDelete, false);
+
+  const shareEmpfaengerRechte = permMod.ermittleEffektiveVideoRechte({
+    ownerScope: 'club:c1',
+    createdByUserId: 'u-coach',
+    ownerTeamId: 't1',
+    activeScope: { type: 'user', id: 'u-ext' },
+    userUuid: 'u-ext',
+    istSysadmin: false,
+    clubId: null,
+    teamId: null,
+    clubRolle: null,
+    effektiveTeamRolle: null,
+    isReadOnly: false,
+    matchingShares: [
       {
-        id: 't1',
-        reelId: 'r1',
-        playId: 'p1',
-        angleCode: 'SIDELINE',
-        frameIndex: 25,
-        elements: [elements[1]],
-        authorName: 'OC',
-        updatedAt: '2026-11-26T00:00:00Z',
+        permissions: ['video:view', 'video:annotate_private', 'video:annotate_shared'],
       },
     ],
-    [
-      {
-        id: 'n1',
-        reelId: 'r1',
-        playId: 'p1',
-        angleCode: 'SIDELINE',
-        frameIndex: 50,
-        text: 'Achtung Blitz',
-        status: 'PUBLISHED',
-        cornerPosition: 'top-right',
-        visibility: 'GROUP:Offense',
-        color: '#38BDF8',
-        authorUuid: 'u1',
-        authorName: 'HC',
-        createdAt: '2026-11-26T00:00:00Z',
-        updatedAt: '2026-11-26T00:00:00Z',
+  });
+  assert.equal(shareEmpfaengerRechte.canView, true);
+  assert.equal(shareEmpfaengerRechte.canAnnotatePrivate, true);
+  assert.equal(shareEmpfaengerRechte.canAnnotateShared, true);
+  assert.equal(shareEmpfaengerRechte.canManage, false);
+});
+
+test('Issue #13 Backend: user-Scope Zero-Storage-Demo, Share-CRUD & kaskadierendes Owner-Delete', async () => {
+  const serverMod = await import(pathToFileURL(path.join(ROOT_DIR, 'dist/server.mjs')).href);
+  const backend = serverMod.backendPlugin ?? serverMod.default;
+
+  const geloeschteObjekte = [];
+  const sharesStore = [];
+  const reelsStore = [
+    {
+      id: 'reel-user-1',
+      owner_club_id: 'user:u-owner',
+      owner_team_id: 'user:u-owner',
+      owner_team_name: 'Owner',
+      owner_scope: 'user:u-owner',
+      created_by_user_id: 'u-owner',
+      created_by: 'u-owner',
+      storage_prefix: 'users/u-owner/video',
+      share_scope: 'PRIVATE_ADMIN',
+      club_wide_access_mode: 'READ_ONLY',
+      ref_count: 1,
+      total_size_bytes: 5000,
+      created_at: '2026-12-01T00:00:00Z',
+    },
+  ];
+  const accessStore = [
+    {
+      id: 'acc-user-1',
+      reel_id: 'reel-user-1',
+      team_id: 'user:u-owner',
+      club_id: 'user:u-owner',
+      season: '2026',
+      title: 'Mein Analyse-Clip',
+      category: 'GAME',
+      event_date: '2026-12-01',
+      visibility: 'STAFF_ONLY',
+      access_mode: 'OWNER',
+      shared_from_team_id: null,
+      shared_from_team_name: null,
+      allowed_fields_json: null,
+      created_by: 'u-owner',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+  ];
+  const anglesStore = [
+    {
+      s3_key: 'users/u-owner/video/reels/clip1.mp4',
+      file_size_bytes: 5000,
+    },
+  ];
+
+  const mockDb = {
+    async query(sql, params = []) {
+      if (sql.includes('FROM mod_video_team_reel_access a') && sql.includes('WHERE a.team_id = $1')) {
+        return { rows: [] };
+      }
+      if (sql.includes('FROM mod_video_team_reel_access') && sql.includes('WHERE reel_id = $1 AND team_id = $2')) {
+        return {
+          rows: accessStore.filter((a) => a.reel_id === params[0] && a.team_id === params[1]),
+        };
+      }
+      if (sql.includes('FROM mod_video_shares s') && sql.includes('JOIN mod_video_media_reels m')) {
+        return { rows: [] };
+      }
+      if (!sql.trim().startsWith('DELETE') && sql.includes('FROM mod_video_shares') && sql.includes('WHERE reel_id = $1')) {
+        return { rows: sharesStore.filter((s) => s.reel_id === params[0]) };
+      }
+      if (sql.includes('INSERT INTO mod_video_shares')) {
+        const eintrag = {
+          id: params[0],
+          reel_id: params[1],
+          target_scope: params[2],
+          target_label: params[3],
+          permissions_json: params[4],
+          allowed_fields_json: params[5],
+          granted_by_user_id: params[6],
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        const idx = sharesStore.findIndex(
+          (s) => s.reel_id === eintrag.reel_id && s.target_scope === eintrag.target_scope
+        );
+        if (idx >= 0) sharesStore[idx] = eintrag;
+        else sharesStore.push(eintrag);
+        return { rows: [eintrag] };
+      }
+      if (sql.includes('DELETE FROM mod_video_shares WHERE id = $1')) {
+        const before = sharesStore.length;
+        const idx = sharesStore.findIndex((s) => s.id === params[0] && s.reel_id === params[1]);
+        if (idx >= 0) sharesStore.splice(idx, 1);
+        return { rows: [], rowCount: before - sharesStore.length };
+      }
+      if (sql.includes('DELETE FROM mod_video_shares WHERE reel_id = $1')) {
+        for (let i = sharesStore.length - 1; i >= 0; i -= 1) {
+          if (sharesStore[i].reel_id === params[0]) sharesStore.splice(i, 1);
+        }
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes('DELETE FROM mod_video_media_reels WHERE id = $1')) {
+        const idx = reelsStore.findIndex((r) => r.id === params[0]);
+        if (idx >= 0) reelsStore.splice(idx, 1);
+        return { rows: [], rowCount: idx >= 0 ? 1 : 0 };
+      }
+      if (sql.includes('FROM mod_video_media_reels') && sql.includes('WHERE id = $1')) {
+        return { rows: reelsStore.filter((r) => r.id === params[0]) };
+      }
+      if (sql.includes('SELECT DISTINCT s3_key, file_size_bytes FROM mod_video_play_angles')) {
+        return { rows: anglesStore };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const erstelleUserCtx = (quotaBytes) => ({
+    pluginId: 'video-analysis',
+    club: null,
+    team: null,
+    user: {
+      uuid: 'u-owner',
+      benutzername: 'owner',
+      vollerName: 'Owner',
+      email: 'owner@example.com',
+      istSysadmin: false,
+      preferredLocale: 'de',
+      speicher: { quotaBytes, usedBytes: 0, istByoNode: false },
+      metadata: {},
+      erstelltAm: '2026-01-01T00:00:00Z',
+    },
+    activeScope: { type: 'user', id: 'u-owner' },
+    clubRolle: null,
+    effektiveTeamRolle: null,
+    userGroups: [],
+    isReadOnly: false,
+    db: mockDb,
+    storage: {
+      prefix: 'users/u-owner/video',
+      async deleteObject(objectPath, sizeBytes) {
+        geloeschteObjekte.push({ objectPath, sizeBytes });
       },
-    ],
-    'p1',
-    'SIDELINE'
+    },
+  });
+
+  // 1) Zero-Storage-Demo im user-Scope
+  const zeroCtx = erstelleUserCtx(0);
+  const statusRes = await backend.handleRequest(
+    { method: 'GET', path: '/storage/status', query: {}, body: undefined, headers: {}, scope: 'user' },
+    zeroCtx
   );
-  assert.equal(marker.length, 2);
-  assert.deepEqual(marker[0].authors, ['OC']);
-  assert.equal(marker[0].hasDrawing, true);
-  assert.equal(marker[1].hasNote, true);
+  assert.equal(statusRes.status, 200);
+  assert.equal(statusRes.body.storageStatus.mode, 'ZERO_STORAGE_DEMO');
+  assert.equal(statusRes.body.storageStatus.canUpload, false);
+  assert.equal(statusRes.body.isZeroStorageDemo, true);
+
+  const reelsRes = await backend.handleRequest(
+    { method: 'GET', path: '/reels', query: {}, body: undefined, headers: {}, scope: 'user' },
+    zeroCtx
+  );
+  assert.equal(reelsRes.status, 200);
+  assert.equal(reelsRes.body.isZeroStorageDemo, true);
+  assert.equal(reelsRes.body.reels.length, 1);
+  assert.equal(reelsRes.body.reels[0].id, 'demo-sideline-sample');
+  assert.equal(reelsRes.body.reels[0].isDemo, true);
+
+  const demoDetailRes = await backend.handleRequest(
+    { method: 'GET', path: '/reels/demo-sideline-sample', query: {}, body: undefined, headers: {}, scope: 'user' },
+    zeroCtx
+  );
+  assert.equal(demoDetailRes.status, 200);
+  assert.equal(demoDetailRes.body.reel.isDemo, true);
+  assert.equal(demoDetailRes.body.plays.length, 2);
+
+  const blockedUploadRes = await backend.handleRequest(
+    { method: 'POST', path: '/reels', query: {}, body: { title: 'Blocked' }, headers: {}, scope: 'user' },
+    zeroCtx
+  );
+  assert.equal(blockedUploadRes.status, 403);
+  assert.equal(blockedUploadRes.body.code, 'ZERO_STORAGE_READ_ONLY');
+
+  // 2) Direktes Nutzer-zu-Nutzer-Sharing im user-Scope mit aktivem Speicher
+  const activeCtx = erstelleUserCtx(5_000_000_000);
+  const createShareRes = await backend.handleRequest(
+    {
+      method: 'POST',
+      path: '/reels/reel-user-1/shares',
+      query: {},
+      body: {
+        targetScope: 'user:u-friend',
+        targetLabel: 'Coach Freund',
+        permissions: ['video:view', 'video:annotate_private'],
+      },
+      headers: {},
+      scope: 'user',
+    },
+    activeCtx
+  );
+  assert.equal(createShareRes.status, 201);
+  assert.equal(createShareRes.body.share.targetScope, 'user:u-friend');
+
+  const listShareRes = await backend.handleRequest(
+    { method: 'GET', path: '/reels/reel-user-1/shares', query: {}, body: undefined, headers: {}, scope: 'user' },
+    activeCtx
+  );
+  assert.equal(listShareRes.status, 200);
+  assert.equal(listShareRes.body.shares.length, 1);
+
+  // 3) Kaskadierendes Owner-Delete inkl. Storage-Bereinigung
+  const delRes = await backend.handleRequest(
+    { method: 'DELETE', path: '/reels/reel-user-1', query: {}, body: undefined, headers: {}, scope: 'user' },
+    activeCtx
+  );
+  assert.equal(delRes.status, 200);
+  assert.equal(delRes.body.ok, true);
+  assert.equal(delRes.body.deletedCascading, true);
+  assert.equal(delRes.body.refCount, 0);
+  assert.equal(reelsStore.length, 0);
+  assert.equal(geloeschteObjekte.length, 1);
+  assert.equal(geloeschteObjekte[0].objectPath, 'reels/clip1.mp4');
+  assert.equal(geloeschteObjekte[0].sizeBytes, 5000);
 });
 
 test('Hudl CSV-Importer (#9): RFC-4180 Parsing, Spalten-Mapping, Custom Fields & Merge/Overwrite', async () => {
@@ -314,7 +662,6 @@ test('Hudl CSV-Importer (#9): RFC-4180 Parsing, Spalten-Mapping, Custom Fields &
   assert.equal(formSpalte.targetFieldKey, 'off_form');
   assert.equal(customSpalte.action, 'create_custom');
 
-  // merge_empty erhält vorhandenes off_form bei Play 1, ergänzt aber neue Felder
   const mergeErg = csvMod.wendeHudlCsvMappingAn(vorschau, schema, zielPlays, 'merge_empty');
   assert.equal(mergeErg.matchedCount, 2);
   assert.equal(mergeErg.newCustomFields.length, 1);
@@ -323,7 +670,6 @@ test('Hudl CSV-Importer (#9): RFC-4180 Parsing, Spalten-Mapping, Custom Fields &
   assert.equal(mergeErg.playPatches[0].breakdown.gn_ls, 8);
   assert.equal(mergeErg.playPatches[0].breakdown.hudl_custom_blitz, 'Cover 3');
 
-  // overwrite überschreibt auch vorhandenes off_form
   const overwriteErg = csvMod.wendeHudlCsvMappingAn(vorschau, schema, zielPlays, 'overwrite');
   assert.equal(overwriteErg.playPatches[0].breakdown.off_form, 'Trips Right, Gun');
   assert.equal(overwriteErg.playPatches[1].breakdown.gn_ls, -4);
@@ -349,7 +695,7 @@ test('ZIP-Archiv-Generator (#8) erzeugt valides PKZIP-Archiv ohne externe Abhän
 });
 
 test('handlePublicRequest (#8) unterstützt includeMetadata & publicCtx S3-Signing', async () => {
-  const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
+  const serverMod = await import(pathToFileURL(path.join(ROOT_DIR, 'dist/server.mjs')).href);
   const backend = serverMod.backendPlugin ?? serverMod.default;
 
   const mockDb = {

@@ -186,7 +186,7 @@ test('Smart-Playlist Filterregeln (UND/ODER) & Sync-Lückenanalyse', async () =>
 });
 
 test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Delete & Club-Admin (#10)', async () => {
-  const { backendPlugin } = await import(path.join(ROOT_DIR, 'dist/server.js'));
+  const { backendPlugin } = await import(path.join(ROOT_DIR, 'dist/server.mjs'));
 
   const deletedStorageObjects = [];
   const updatedBreakdowns = [];
@@ -315,6 +315,9 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
     name: 'Eagles e.V.',
     slug: 'eagles',
     speicher: {
+      usedBytes: 1000,
+      quotaBytes: 10_000,
+      istByoNode: false,
       belegtBytes: 1000,
       kontingentBytes: 10_000,
       freiBytes: 9000,
@@ -336,6 +339,12 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
     userGroups: ['Offense'],
     isReadOnly: false,
     hasPermission: () => true,
+    storage: {
+      prefix: 'clubs/club-1/teams/team-1/video',
+      async deleteObject(objectPath, sizeBytes) {
+        deletedStorageObjects.push({ objectPath, sizeBytes });
+      },
+    },
   };
 
   // 1. MEMBER sieht STAFF_ONLY-Reels nicht

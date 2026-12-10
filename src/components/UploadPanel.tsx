@@ -66,6 +66,7 @@ export function UploadPanel({
     seasons,
     gewaehlteSaison,
     teamSchema,
+    isZeroStorageDemo,
   } = useVideoAnalysis();
 
   const aktiveSaisonName =
@@ -116,7 +117,7 @@ export function UploadPanel({
   }, [modus, sidelineFiles, singleTapeFile]);
 
   if (!inline && !uploadModalOffen) return null;
-  if (!ctx.team) return null;
+  if (isZeroStorageDemo) return null;
 
   const handleBundleDatei = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -266,9 +267,8 @@ export function UploadPanel({
         });
       }
 
-      if (ctx.team) {
-        await ladeBasisDaten(ctx.team.id, gewaehlteSaison, ctx.user.uuid);
-      }
+      const scopeLadeId = ctx.team?.id ?? (ctx.club ? `club:${ctx.club.id}` : `user:${ctx.user.uuid}`);
+      await ladeBasisDaten(scopeLadeId, gewaehlteSaison, ctx.user.uuid);
       setTitle('');
       setBundleText('');
       setSidelineFiles([]);
@@ -301,8 +301,8 @@ export function UploadPanel({
         <div>
           <h2 className="text-lg font-semibold text-sl-heading">{t('uploadTitle')}</h2>
           <p className="text-xs text-sl-muted">
-            {ctx.team.name} · Einzelclips, durchgehendes Tape oder Sideline-Bundle inkl. optionalem
-            Hudl-CSV-Breakdown
+            {ctx.team?.name ?? ctx.club?.name ?? ctx.user.vollerName ?? ctx.user.benutzername} ·
+            Einzelclips, durchgehendes Tape oder Sideline-Bundle inkl. optionalem Hudl-CSV-Breakdown
           </p>
         </div>
         {!inline && (
