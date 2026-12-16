@@ -196,6 +196,15 @@ const DEMO_SPACES: SpaceKontext[] = [
     storageQuotaBytes: 5_368_709_120,
     storageUsedBytes: 900_000_000,
     storageSoftLimitPercent: 80,
+    speicher: {
+      nodeId: 'pool-hot-nvme',
+      usedBytes: 900_000_000,
+      quotaBytes: 5_368_709_120,
+      softLimitPercent: 80,
+      auslastungProzent: 17,
+      softLimitErreicht: false,
+      hardLimitErreicht: false,
+    },
     metadata: {},
     createdAt: '2026-03-01T10:00:00.000Z',
   },
@@ -204,27 +213,25 @@ const DEMO_SPACES: SpaceKontext[] = [
 const DEMO_POOLS: ScopePoolSummary[] = [
   {
     nodeId: 'pool-hot-nvme',
+    qualifiedNodeId: 'sys:pool-hot-nvme',
+    driverId: 'local-nvme',
     label: 'Hot NVMe (Standard)',
-    providerId: 'local-nvme',
-    ownerScope: 'space:space-seniors',
+    poolType: 'system',
+    ownerScope: 'system',
+    status: 'ACTIVE',
     isDefault: true,
     isByo: false,
-    status: 'ACTIVE',
-    quotaBytes: 10_737_418_240,
-    usedBytes: 1_850_000_000,
-    availableBytes: 8_887_418_240,
   },
   {
     nodeId: 'pool-archive-s3',
+    qualifiedNodeId: 'byo:space:space-seniors:pool-archive-s3',
+    driverId: 'cloudflare-r2',
     label: 'Archiv S3 (Cold Storage)',
-    providerId: 'cloudflare-r2',
+    poolType: 'byo',
     ownerScope: 'space:space-seniors',
+    status: 'ACTIVE',
     isDefault: false,
     isByo: true,
-    status: 'ACTIVE',
-    quotaBytes: 107_374_182_400,
-    usedBytes: 12_400_000_000,
-    availableBytes: 94_974_182_400,
   },
 ];
 
@@ -444,8 +451,8 @@ export function PreviewApp() {
             mode: 'ACTIVE' as const,
             canUpload: true,
             ownerScope: ownerScopeStr,
-            quotaBytes: curSpace?.storageQuotaBytes ?? DEMO_USER.speicher?.quotaBytes ?? null,
-            usedBytes: curSpace?.storageUsedBytes ?? DEMO_USER.speicher?.usedBytes ?? 0,
+            quotaBytes: curSpace?.speicher?.quotaBytes ?? DEMO_USER.speicher?.quotaBytes ?? null,
+            usedBytes: curSpace?.speicher?.usedBytes ?? DEMO_USER.speicher?.usedBytes ?? 0,
             istByoNode: false,
           };
 
@@ -458,7 +465,9 @@ export function PreviewApp() {
       // Storage Status, Multi-Pool & Locations
       if (method === 'GET' && pfad === '/storage/status') {
         return jsonRes({
-          activeScope: curUserScope ? { type: 'user' } : { type: 'space', spaceId: curSpace!.id },
+          activeScope: curUserScope
+            ? { type: 'user', id: DEMO_USER.uuid }
+            : { type: 'space', id: curSpace!.id, spaceId: curSpace!.id },
           storageStatus: previewStorageStatus,
           isZeroStorageDemo: curZeroStorage,
         });
@@ -468,6 +477,23 @@ export function PreviewApp() {
       }
       if (method === 'POST' && pfad === '/_storage/locations') {
         return jsonRes({ locations: [] });
+      }
+      if (method === 'POST' && pfad === '/_storage/copy-to-scope') {
+        const items = Array.isArray(body.items) ? body.items : [];
+        return jsonRes({
+          targetOwnerScope: String(body.targetOwnerScope ?? `user:${DEMO_USER.uuid}`),
+          targetNodeId: String(body.targetNodeId || 'pool-hot-nvme'),
+          copiedCount: items.length,
+          failedCount: 0,
+          bytesCopied: items.length * 1024 * 1024,
+          items: items.map((it: { sourceKey: string; targetKey?: string }) => ({
+            sourceKey: it.sourceKey,
+            targetKey: it.targetKey ?? it.sourceKey,
+            sizeBytes: 1024 * 1024,
+            nodeId: String(body.targetNodeId || 'pool-hot-nvme'),
+          })),
+          errors: [],
+        });
       }
       const locMatch = pfad.match(/^\/reels\/([^/]+)\/storage\/locations$/);
       if (method === 'GET' && locMatch) {
@@ -488,8 +514,15 @@ export function PreviewApp() {
         const reelId = decodeURIComponent(copyScopeMatch[1]);
         const quelle = speicher.reels.find((r) => r.id === reelId);
         if (!quelle) return jsonRes({ fehler: 'Nicht gefunden.' }, 404);
-        const zielTyp = body.targetScope?.type ?? body.targetScope?.kind;
-        const targetWs = zielTyp === 'user' ? `user:${DEMO_USER.uuid}` : String(body.targetScope?.spaceId ?? '');
+        const rawTargetOwnerScope = typeof body.targetOwnerScope === 'string' ? body.targetOwnerScope : '';
+        const zielIstUser = rawTargetOwnerScope
+          ? rawTargetOwnerScope.startsWith('user:')
+          : (body.targetScope?.type ?? body.targetScope?.kind) === 'user';
+        const targetWs = zielIstUser
+          ? `user:${DEMO_USER.uuid}`
+          : rawTargetOwnerScope.startsWith('space:')
+            ? rawTargetOwnerScope.slice('space:'.length)
+            : String(body.targetScope?.spaceId ?? '');
         const newReelId = `reel-copy-${Date.now()}`;
         const kopie: VideoReelEintrag = {
           ...quelle,
@@ -506,7 +539,15 @@ export function PreviewApp() {
           {
             ok: true,
             newReelId,
-            copyResult: { copied: [], failed: [], bytesCopied: quelle.totalSizeBytes ?? 0 },
+            copyResult: {
+              targetOwnerScope: zielIstUser ? `user:${DEMO_USER.uuid}` : `space:${targetWs}`,
+              targetNodeId: kopie.storageNodeId,
+              copiedCount: 1,
+              failedCount: 0,
+              bytesCopied: quelle.totalSizeBytes ?? 0,
+              items: [],
+              errors: [],
+            },
           },
           201
         );
@@ -589,7 +630,14 @@ export function PreviewApp() {
         return jsonRes({
           ok: true,
           storageNodeId: target.storageNodeId,
-          result: { migrated: [], failed: [], bytesMigrated: target.totalSizeBytes ?? 0 },
+          result: {
+            targetNodeId: target.storageNodeId,
+            migratedCount: 1,
+            skippedCount: 0,
+            failedCount: 0,
+            bytesMoved: target.totalSizeBytes ?? 0,
+            errors: [],
+          },
         });
       }
 
@@ -1026,7 +1074,7 @@ export function PreviewApp() {
       locale: 'de',
       activeView: aktiveRoute,
       apiBaseUrl: istUserScope
-        ? `/api/v3/plugins/${plugin.manifest.id}/user`
+        ? `/api/v3/plugins/${plugin.manifest.id}/me`
         : `/api/v3/plugins/${plugin.manifest.id}/spaces/${aktiverSpace!.id}`,
       apiFetch,
       navigateToView: (segment: string) => {

@@ -1,5 +1,5 @@
 import type {
-  ActiveScope,
+  CopyScopeObjectsItem,
   CopyScopeObjectsResult,
   MigrateScopeObjectsResult,
   ObjectLocation,
@@ -192,7 +192,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
 
     migriereReelPool(
       reelId: string,
-      payload: { targetNodeId: string; deleteSource?: boolean }
+      payload: { targetNodeId: string; cleanupDelayMinutes?: number }
     ): Promise<{ ok: boolean; result: MigrateScopeObjectsResult; storageNodeId: string }> {
       return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/storage/migrate`, {
         method: 'POST',
@@ -203,7 +203,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
     kopiereReelInScope(
       reelId: string,
       payload: {
-        targetScope: ActiveScope;
+        targetOwnerScope: `space:${string}` | `user:${string}`;
         targetNodeId?: string;
         targetTitle?: string;
         includeBreakdown?: boolean;
@@ -214,6 +214,21 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       copyResult: CopyScopeObjectsResult;
     }> {
       return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/storage/copy-to-scope`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+
+    /**
+     * Direkter Aufruf des Core-Storage-Gateways (`/_storage/copy-to-scope`).
+     * Vom Core ausdrücklich auch bei ARCHIVED (409) und LOCKED (423) Spaces als lesende Quelle erlaubt.
+     */
+    kopiereObjekteUeberGateway(payload: {
+      targetOwnerScope: `space:${string}` | `user:${string}`;
+      targetNodeId?: string;
+      items: CopyScopeObjectsItem[];
+    }): Promise<CopyScopeObjectsResult> {
+      return callApi(apiFetch, '/_storage/copy-to-scope', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
@@ -695,6 +710,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
         }
       );
 
+      const multipartNodeId = init.nodeId || optionen?.targetNodeId;
       const totalParts = Math.ceil(file.size / CHUNK_SIZE);
       const parts: Array<{ partNumber: number; etag: string }> = [];
 
@@ -711,6 +727,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
               objectPath,
               uploadId: init.uploadId,
               partNumber,
+              ...(multipartNodeId ? { targetNodeId: multipartNodeId } : {}),
             }),
           });
 
@@ -732,13 +749,18 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
             objectPath,
             uploadId: init.uploadId,
             parts,
+            ...(multipartNodeId ? { targetNodeId: multipartNodeId } : {}),
           }),
         });
-        return { key: done.key, nodeId: init.nodeId };
+        return { key: done.key, nodeId: multipartNodeId };
       } catch (err) {
         await callApi(apiFetch, '/storage/multipart/abort', {
           method: 'POST',
-          body: JSON.stringify({ objectPath, uploadId: init.uploadId }),
+          body: JSON.stringify({
+            objectPath,
+            uploadId: init.uploadId,
+            ...(multipartNodeId ? { targetNodeId: multipartNodeId } : {}),
+          }),
         }).catch(() => undefined);
         throw err;
       }

@@ -10,6 +10,7 @@ import type {
   PrincipalRef,
   SidelineBackendPlugin,
   SpaceRolle,
+  StorageNodeOwnerScope,
 } from '@sidelineos/plugin-sdk';
 import sql001 from '../migrations/001_video_schema.sql';
 import sql002 from '../migrations/002_video_annotations_and_sharing.sql';
@@ -1525,13 +1526,13 @@ export const backendPlugin: SidelineBackendPlugin = {
           reels,
           teams,
           speicher: ctx.space.speicher ?? {
-            nodeId: ctx.space.storageNodeId,
-            quotaBytes: ctx.space.storageQuotaBytes,
-            usedBytes: ctx.space.storageUsedBytes,
-            softLimitPercent: ctx.space.storageSoftLimitPercent,
+            nodeId: ctx.space.storageNodeId ?? 'default',
+            quotaBytes: ctx.space.storageQuotaBytes ?? null,
+            usedBytes: ctx.space.storageUsedBytes ?? 0,
+            softLimitPercent: ctx.space.storageSoftLimitPercent ?? 90,
             auslastungProzent:
               ctx.space.storageQuotaBytes && ctx.space.storageQuotaBytes > 0
-                ? Math.round((ctx.space.storageUsedBytes / ctx.space.storageQuotaBytes) * 100)
+                ? Math.round(((ctx.space.storageUsedBytes ?? 0) / ctx.space.storageQuotaBytes) * 100)
                 : null,
             softLimitErreicht: false,
             hardLimitErreicht: false,
@@ -1818,16 +1819,25 @@ export const backendPlugin: SidelineBackendPlugin = {
           body: { fehler: 'Storage-Upload nicht verfügbar.' },
         };
       }
-      const body = (req.body ?? {}) as { objectPath?: string; uploadId?: string; partNumber?: number };
+      const body = (req.body ?? {}) as {
+        objectPath?: string;
+        uploadId?: string;
+        partNumber?: number;
+        targetNodeId?: string;
+      };
       const objPath = bereinigeStorageObjektPfad(body.objectPath, ctx.storage.prefix);
       if (!objPath || !body.uploadId || !body.partNumber) {
         return { status: 400, body: { fehler: 'objectPath, uploadId und partNumber erforderlich.' } };
       }
+      const targetNodeId = typeof body.targetNodeId === 'string' && body.targetNodeId.trim()
+        ? body.targetNodeId.trim()
+        : undefined;
       try {
         const part = await ctx.storage.getSignedMultipartPartUrl({
           objectPath: objPath,
           uploadId: body.uploadId,
           partNumber: Number(body.partNumber),
+          ...(targetNodeId ? { targetNodeId } : {}),
         });
         return { status: 200, body: part };
       } catch (err) {
@@ -1849,16 +1859,21 @@ export const backendPlugin: SidelineBackendPlugin = {
         objectPath?: string;
         uploadId?: string;
         parts?: Array<{ partNumber: number; etag: string }>;
+        targetNodeId?: string;
       };
       const objPath = bereinigeStorageObjektPfad(body.objectPath, ctx.storage.prefix);
       if (!objPath || !body.uploadId || !Array.isArray(body.parts)) {
         return { status: 400, body: { fehler: 'Ungültige Multipart-Abschlussdaten.' } };
       }
+      const targetNodeId = typeof body.targetNodeId === 'string' && body.targetNodeId.trim()
+        ? body.targetNodeId.trim()
+        : undefined;
       try {
         const ergebnis = await ctx.storage.completeMultipartUpload({
           objectPath: objPath,
           uploadId: body.uploadId,
           parts: body.parts,
+          ...(targetNodeId ? { targetNodeId } : {}),
         });
         return { status: 200, body: ergebnis };
       } catch (err) {
@@ -1873,12 +1888,23 @@ export const backendPlugin: SidelineBackendPlugin = {
           body: { fehler: 'Storage-Upload nicht verfügbar.' },
         };
       }
-      const body = (req.body ?? {}) as { objectPath?: string; uploadId?: string };
+      const body = (req.body ?? {}) as {
+        objectPath?: string;
+        uploadId?: string;
+        targetNodeId?: string;
+      };
       const objPath = bereinigeStorageObjektPfad(body.objectPath, ctx.storage.prefix);
       if (!objPath || !body.uploadId) {
         return { status: 400, body: { fehler: 'objectPath und uploadId erforderlich.' } };
       }
-      await ctx.storage.abortMultipartUpload({ objectPath: objPath, uploadId: body.uploadId });
+      const targetNodeId = typeof body.targetNodeId === 'string' && body.targetNodeId.trim()
+        ? body.targetNodeId.trim()
+        : undefined;
+      await ctx.storage.abortMultipartUpload({
+        objectPath: objPath,
+        uploadId: body.uploadId,
+        ...(targetNodeId ? { targetNodeId } : {}),
+      });
       return { status: 200, body: { ok: true } };
     }
 
@@ -2837,13 +2863,16 @@ export const backendPlugin: SidelineBackendPlugin = {
       }
       const body = (req.body ?? {}) as {
         targetNodeId?: string;
-        deleteSource?: boolean;
-        mode?: 'move' | 'copy';
+        cleanupDelayMinutes?: number;
       };
       const targetNodeId = (body.targetNodeId ?? '').trim();
       if (!targetNodeId) {
         return { status: 400, body: { fehler: 'Ziel-Pool (targetNodeId) erforderlich.' } };
       }
+      const cleanupDelayMinutes =
+        typeof body.cleanupDelayMinutes === 'number' && Number.isFinite(body.cleanupDelayMinutes)
+          ? Math.max(0, Math.round(body.cleanupDelayMinutes))
+          : undefined;
 
       const objRes = await ctx.db.query<{ s3_key: string }>(
         `SELECT DISTINCT s3_key FROM mod_video_play_angles WHERE reel_id = $1`,
@@ -2863,9 +2892,12 @@ export const backendPlugin: SidelineBackendPlugin = {
           body: {
             ok: true,
             result: {
-              migrated: [],
-              failed: [],
-              bytesMigrated: 0,
+              targetNodeId,
+              migratedCount: 0,
+              skippedCount: 0,
+              failedCount: 0,
+              bytesMoved: 0,
+              errors: [],
             },
             storageNodeId: targetNodeId,
           },
@@ -2875,10 +2907,12 @@ export const backendPlugin: SidelineBackendPlugin = {
       try {
         const result = await ctx.storage.migrateObjects({
           objectKeys,
+          entityUri: `sideline://video/reel/${reelId}`,
           targetNodeId,
-          deleteSource: body.deleteSource !== undefined ? Boolean(body.deleteSource) : body.mode !== 'copy',
+          ...(cleanupDelayMinutes !== undefined ? { cleanupDelayMinutes } : {}),
         });
-        if (result.failed.length === 0) {
+        const erfolg = result.failedCount === 0;
+        if (erfolg) {
           await ctx.db.query(
             `UPDATE mod_video_media_reels SET storage_node_id = $1 WHERE id = $2`,
             [targetNodeId, reelId]
@@ -2888,9 +2922,9 @@ export const backendPlugin: SidelineBackendPlugin = {
         return {
           status: 200,
           body: {
-            ok: result.failed.length === 0,
+            ok: erfolg,
             result,
-            storageNodeId: result.failed.length === 0 ? targetNodeId : zugriff.storageNodeId || 'default',
+            storageNodeId: erfolg ? targetNodeId : zugriff.storageNodeId || 'default',
           },
         };
       } catch (err) {
@@ -2916,6 +2950,7 @@ export const backendPlugin: SidelineBackendPlugin = {
       }
 
       const body = (req.body ?? {}) as {
+        targetOwnerScope?: string;
         targetScope?: {
           type?: 'user' | 'space';
           kind?: 'user' | 'space';
@@ -2927,22 +2962,48 @@ export const backendPlugin: SidelineBackendPlugin = {
         targetTitle?: string;
         title?: string;
       };
-      const rawScopeType = body.targetScope?.type ?? body.targetScope?.kind;
-      const rawTargetSpaceId = (body.targetScope?.spaceId ?? body.targetScope?.id ?? '').trim();
-      if (
-        !body.targetScope ||
-        (rawScopeType !== 'user' && (rawScopeType !== 'space' || !rawTargetSpaceId))
-      ) {
-        return { status: 400, body: { fehler: 'Gültiger Ziel-Scope (user oder space) erforderlich.' } };
+
+      let zielIstUser = false;
+      let targetSpaceId = '';
+      const rawOwnerScope = typeof body.targetOwnerScope === 'string' ? body.targetOwnerScope.trim() : '';
+
+      if (rawOwnerScope.startsWith('user:')) {
+        const zielUserId = rawOwnerScope.slice('user:'.length).trim();
+        if (!zielUserId || zielUserId !== ctx.user.uuid) {
+          return {
+            status: 403,
+            body: { fehler: 'Cross-Scope-Kopie in einen fremden Benutzer-Scope ist nicht zulässig.' },
+          };
+        }
+        zielIstUser = true;
+      } else if (rawOwnerScope.startsWith('space:')) {
+        targetSpaceId = rawOwnerScope.slice('space:'.length).trim();
+        if (!targetSpaceId) {
+          return { status: 400, body: { fehler: 'Gültiger Ziel-Space in targetOwnerScope erforderlich.' } };
+        }
+      } else {
+        const rawScopeType = body.targetScope?.type ?? body.targetScope?.kind;
+        const rawTargetSpaceId = (body.targetScope?.spaceId ?? body.targetScope?.id ?? '').trim();
+        if (
+          !body.targetScope ||
+          (rawScopeType !== 'user' && (rawScopeType !== 'space' || !rawTargetSpaceId))
+        ) {
+          return {
+            status: 400,
+            body: { fehler: 'Gültiger Ziel-Scope (targetOwnerScope: user:<uuid> oder space:<id>) erforderlich.' },
+          };
+        }
+        zielIstUser = rawScopeType === 'user';
+        targetSpaceId = zielIstUser ? '' : rawTargetSpaceId;
       }
 
-      const zielIstUser = rawScopeType === 'user';
-      const targetSpaceId = zielIstUser ? '' : rawTargetSpaceId;
       const targetWorkspaceId = zielIstUser ? `user:${ctx.user.uuid}` : targetSpaceId;
-      const targetOwnerScope = zielIstUser ? `user:${ctx.user.uuid}` : `space:${targetSpaceId}`;
+      const targetOwnerScope: StorageNodeOwnerScope = zielIstUser
+        ? `user:${ctx.user.uuid}`
+        : `space:${targetSpaceId}`;
       const targetScopeNorm: ActiveScope = zielIstUser
-        ? { type: 'user' }
-        : { type: 'space', spaceId: targetSpaceId };
+        ? { type: 'user', id: ctx.user.uuid }
+        : { type: 'space', id: targetSpaceId, spaceId: targetSpaceId };
       const targetSpaceSummary = zielIstUser
         ? null
         : ctx.memberSpaces?.find((ms) => ms.spaceId === targetSpaceId) ?? null;
@@ -2993,7 +3054,7 @@ export const backendPlugin: SidelineBackendPlugin = {
         const copyRes =
           uniqueRelPaths.length > 0
             ? await ctx.storage.copyObjectsToScope({
-                targetScope: targetScopeNorm,
+                targetOwnerScope,
                 ...(body.targetNodeId ? { targetNodeId: body.targetNodeId } : {}),
                 items: uniqueRelPaths.map((relPath) => ({
                   sourceKey: relPath,
@@ -3001,20 +3062,28 @@ export const backendPlugin: SidelineBackendPlugin = {
                   entityUri: targetEntityUri,
                 })),
               })
-            : { copied: [], failed: [], bytesCopied: 0 };
+            : {
+                targetOwnerScope,
+                targetNodeId: body.targetNodeId || 'default',
+                copiedCount: 0,
+                failedCount: 0,
+                bytesCopied: 0,
+                items: [],
+                errors: [],
+              };
 
-        if (copyRes.failed.length > 0 && copyRes.copied.length === 0) {
+        if (copyRes.failedCount > 0 && copyRes.copiedCount === 0) {
           return {
             status: 502,
             body: {
-              fehler: `Kopieren der Videodateien fehlgeschlagen: ${copyRes.failed[0]?.error ?? 'Unbekannter Fehler'}`,
-              failed: copyRes.failed,
+              fehler: `Kopieren der Videodateien fehlgeschlagen: ${copyRes.errors?.[0]?.message ?? 'Unbekannter Fehler'}`,
+              errors: copyRes.errors ?? [],
             },
           };
         }
 
         const relToTargetKey = new Map<string, string>(
-          copyRes.copied.map((c) => [c.sourceKey, c.targetKey])
+          copyRes.items.map((c) => [c.sourceKey, c.targetKey])
         );
         const targetPrefix = zielIstUser
           ? `users/${ctx.user.uuid}/video/`
@@ -3023,7 +3092,7 @@ export const backendPlugin: SidelineBackendPlugin = {
         const neuerTitel =
           (body.targetTitle ?? body.title ?? '').trim() || `${zugriff.title} (Kopie)`;
         const zielNodeId =
-          copyRes.copied[0]?.targetNodeId || body.targetNodeId || 'default';
+          copyRes.targetNodeId || copyRes.items[0]?.nodeId || body.targetNodeId || 'default';
         const includeBreakdown = body.includeBreakdown !== false;
 
         await ctx.db.query(
@@ -3119,6 +3188,7 @@ export const backendPlugin: SidelineBackendPlugin = {
             newReelId: neuerReelId,
             reelId: neuerReelId,
             accessId: neuerAccessId,
+            targetOwnerScope,
             targetScope: targetScopeNorm,
             storageNodeId: zielNodeId,
             copyResult: copyRes,

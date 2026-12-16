@@ -308,10 +308,10 @@ export function ermittleScopeSpeicherInfo(ctx: {
   const sp = ctx.space?.speicher;
   const nodeId = sp?.nodeId ?? ctx.space?.storageNodeId ?? 'default';
   const istByoNode = Boolean(sp?.istByoNode || (nodeId && nodeId !== 'default'));
-  const quotaBytes =
+  const quotaBytes: number | null =
     sp !== undefined
       ? sp.quotaBytes
-      : ctx.space !== null && ctx.space !== undefined
+      : ctx.space?.storageQuotaBytes !== undefined
         ? ctx.space.storageQuotaBytes
         : 0;
   const usedBytes = Number(sp?.usedBytes ?? ctx.space?.storageUsedBytes ?? 0);

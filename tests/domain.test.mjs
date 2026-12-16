@@ -386,6 +386,8 @@ test('SDK v3.0 Backend: Space-Scope, 423 LOCKED, 409 ARCHIVED, 403 GUEST, Multi-
     createdAt: '2026-01-01T00:00:00Z',
   };
 
+  const multipartCalls = { part: [], complete: [], abort: [] };
+
   const baseStorage = {
     prefix: 'spaces/space-1/video',
     async getSignedUploadUrl(params) {
@@ -403,56 +405,80 @@ test('SDK v3.0 Backend: Space-Scope, 423 LOCKED, 409 ARCHIVED, 403 GUEST, Multi-
     async deleteObject(objectPath, sizeBytes) {
       deletedStorageObjects.push({ objectPath, sizeBytes });
     },
+    async getSignedMultipartPartUrl(params) {
+      multipartCalls.part.push(params);
+      return { url: 'https://example.invalid/part', partNumber: params.partNumber, expiresIn: 900 };
+    },
+    async completeMultipartUpload(params) {
+      multipartCalls.complete.push(params);
+      return { key: `spaces/space-1/video/${params.objectPath}`, etag: 'etag-1' };
+    },
+    async abortMultipartUpload(params) {
+      multipartCalls.abort.push(params);
+    },
     async listAvailablePools() {
       return [
         {
           nodeId: 'pool-hot',
+          qualifiedNodeId: 'sys:pool-hot',
+          driverId: 'local-nvme',
           label: 'Hot NVMe',
-          ownerScope: 'space:space-1',
+          poolType: 'system',
+          ownerScope: 'system',
+          status: 'ACTIVE',
           isDefault: true,
           isByo: false,
-          status: 'ACTIVE',
-          quotaBytes: 10_000,
-          usedBytes: 1000,
-          availableBytes: 9000,
         },
         {
           nodeId: 'pool-cold',
+          qualifiedNodeId: 'byo:space:space-1:pool-cold',
+          driverId: 's3',
           label: 'Cold S3',
+          poolType: 'byo',
           ownerScope: 'space:space-1',
+          status: 'ACTIVE',
           isDefault: false,
           isByo: true,
-          status: 'ACTIVE',
-          quotaBytes: 100_000,
-          usedBytes: 0,
-          availableBytes: 100_000,
+        },
+        {
+          nodeId: 'pool-ro',
+          qualifiedNodeId: 'byo:space:space-1:pool-ro',
+          driverId: 's3',
+          label: 'Legacy Archiv',
+          poolType: 'byo',
+          ownerScope: 'space:space-1',
+          status: 'READONLY',
+          isDefault: false,
+          isByo: true,
         },
       ];
     },
     async migrateObjects(params) {
       migrateCalls.push(params);
       return {
-        migrated: params.objectKeys.map((k) => ({
-          objectKey: k,
-          fromNodeId: 'pool-hot',
-          toNodeId: params.targetNodeId,
-          sizeBytes: 2048,
-        })),
-        failed: [],
-        bytesMigrated: 2048,
+        targetNodeId: params.targetNodeId,
+        migratedCount: params.objectKeys.length,
+        skippedCount: 0,
+        failedCount: 0,
+        bytesMoved: 2048,
+        errors: [],
       };
     },
     async copyObjectsToScope(params) {
       copyCalls.push(params);
       return {
-        copied: params.items.map((it) => ({
-          sourceKey: it.sourceKey,
-          targetKey: it.targetKey,
-          targetNodeId: params.targetNodeId ?? 'pool-hot',
-          sizeBytes: 2048,
-        })),
-        failed: [],
+        targetOwnerScope: params.targetOwnerScope,
+        targetNodeId: params.targetNodeId ?? 'pool-hot',
+        copiedCount: params.items.length,
+        failedCount: 0,
         bytesCopied: 2048,
+        items: params.items.map((it) => ({
+          sourceKey: it.sourceKey,
+          targetKey: it.targetKey ?? it.sourceKey,
+          sizeBytes: 2048,
+          nodeId: params.targetNodeId ?? 'pool-hot',
+        })),
+        errors: [],
       };
     },
   };
@@ -463,7 +489,7 @@ test('SDK v3.0 Backend: Space-Scope, 423 LOCKED, 409 ARCHIVED, 403 GUEST, Multi-
     db: fakeDb,
     user: { uuid: 'm1', vollerName: 'Spieler', benutzername: 'm1', email: 'm1@x.de', istSysadmin: false },
     locale: 'de',
-    activeScope: { type: 'space', spaceId: 'space-1' },
+    activeScope: { type: 'space', id: 'space-1', spaceId: 'space-1' },
     space: baseSpace,
     effectiveRole: 'MEMBER',
     userTags: ['Angriff'],
@@ -546,7 +572,7 @@ test('SDK v3.0 Backend: Space-Scope, 423 LOCKED, 409 ARCHIVED, 403 GUEST, Multi-
   assert.equal(lockedRes.status, 423);
   assert.equal(lockedRes.body.code, 'SPACE_LOCKED');
 
-  // 6. Ebene-2 Cross-Scope-Kopie (Datenrettung) ist auch aus ARCHIVED & LOCKED Spaces ERLAUBT!
+  // 6. Ebene-2 Cross-Scope-Kopie (Datenrettung) mit Core-v0.3.0 targetOwnerScope
   const copyFromArchivedRes = await backendPlugin.handleRequest(
     {
       method: 'POST',
@@ -555,7 +581,7 @@ test('SDK v3.0 Backend: Space-Scope, 423 LOCKED, 409 ARCHIVED, 403 GUEST, Multi-
       params: {},
       query: {},
       body: {
-        targetScope: { type: 'space', spaceId: 'space-2' },
+        targetOwnerScope: 'space:space-2',
         targetTitle: 'Gerettetes Tape',
         includeBreakdown: true,
       },
@@ -566,7 +592,8 @@ test('SDK v3.0 Backend: Space-Scope, 423 LOCKED, 409 ARCHIVED, 403 GUEST, Multi-
   assert.equal(copyFromArchivedRes.body.ok, true);
   assert.ok(copyFromArchivedRes.body.newReelId);
   assert.equal(copyCalls.length, 1);
-  assert.deepEqual(copyCalls[0].targetScope, { type: 'space', spaceId: 'space-2' });
+  assert.equal(copyCalls[0].targetOwnerScope, 'space:space-2');
+  assert.equal(copyFromArchivedRes.body.copyResult.copiedCount, 1);
 
   // 7. Multi-Pool Presign reicht targetNodeId, entityUri und sizeBytes weiter
   const staffCtx = { ...memberCtx, effectiveRole: 'STAFF' };
@@ -592,7 +619,55 @@ test('SDK v3.0 Backend: Space-Scope, 423 LOCKED, 409 ARCHIVED, 403 GUEST, Multi-
   assert.equal(presignCalls[0].entityUri, 'sideline://video/reel/reel-1');
   assert.equal(presignCalls[0].sizeBytes, 1234);
 
-  // 8. Ebene-1 In-Scope Pool-Tiering (migrateObjects)
+  // 7b. Multipart-Folgeschritte (part, complete, abort) reichen targetNodeId weiter
+  const mpPartRes = await backendPlugin.handleRequest(
+    {
+      method: 'POST',
+      path: '/storage/multipart/part',
+      scope: 'space',
+      params: {},
+      query: {},
+      body: { objectPath: 'reels/big.mp4', uploadId: 'up-1', partNumber: 1, targetNodeId: 'pool-cold' },
+    },
+    staffCtx
+  );
+  assert.equal(mpPartRes.status, 200);
+  assert.equal(multipartCalls.part[0].targetNodeId, 'pool-cold');
+
+  const mpCompleteRes = await backendPlugin.handleRequest(
+    {
+      method: 'POST',
+      path: '/storage/multipart/complete',
+      scope: 'space',
+      params: {},
+      query: {},
+      body: {
+        objectPath: 'reels/big.mp4',
+        uploadId: 'up-1',
+        parts: [{ partNumber: 1, etag: 'e1' }],
+        targetNodeId: 'pool-cold',
+      },
+    },
+    staffCtx
+  );
+  assert.equal(mpCompleteRes.status, 200);
+  assert.equal(multipartCalls.complete[0].targetNodeId, 'pool-cold');
+
+  const mpAbortRes = await backendPlugin.handleRequest(
+    {
+      method: 'POST',
+      path: '/storage/multipart/abort',
+      scope: 'space',
+      params: {},
+      query: {},
+      body: { objectPath: 'reels/big.mp4', uploadId: 'up-1', targetNodeId: 'pool-cold' },
+    },
+    staffCtx
+  );
+  assert.equal(mpAbortRes.status, 200);
+  assert.equal(multipartCalls.abort[0].targetNodeId, 'pool-cold');
+
+  // 8. Ebene-1 In-Scope Pool-Tiering (migrateObjects mit cleanupDelayMinutes + entityUri)
   const migrateRes = await backendPlugin.handleRequest(
     {
       method: 'POST',
@@ -600,15 +675,18 @@ test('SDK v3.0 Backend: Space-Scope, 423 LOCKED, 409 ARCHIVED, 403 GUEST, Multi-
       scope: 'space',
       params: {},
       query: {},
-      body: { targetNodeId: 'pool-cold', deleteSource: true },
+      body: { targetNodeId: 'pool-cold', cleanupDelayMinutes: 15 },
     },
     staffCtx
   );
   assert.equal(migrateRes.status, 200);
   assert.equal(migrateRes.body.ok, true);
   assert.equal(migrateRes.body.storageNodeId, 'pool-cold');
+  assert.equal(migrateRes.body.result.migratedCount, 1);
   assert.equal(migrateCalls.length, 1);
   assert.deepEqual(migrateCalls[0].objectKeys, ['clip.mp4']);
+  assert.equal(migrateCalls[0].cleanupDelayMinutes, 15);
+  assert.equal(migrateCalls[0].entityUri, 'sideline://video/reel/reel-1');
   assert.ok(emittedMetrics.includes('storage_migrated'));
 
   // 9. Storage-Quota-Überschreitung liefert HTTP 413

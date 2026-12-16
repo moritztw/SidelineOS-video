@@ -39,19 +39,22 @@ function VideoMainShell({ ctx }: { ctx: PluginLaufzeitKontext }) {
     void ladeBasisDaten(scopeLadeId, gewaehlteSaison, ctx.user.uuid);
   }, [scopeLadeId, gewaehlteSaison, ctx.user.uuid, ladeBasisDaten]);
 
+  const [basisView, viewQuery = ''] = ctx.activeView.split('?');
+
   // entityRoutes Deep-Link (z.B. sideline://video/reel/<id> -> film-room?reelId=<id>)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (ctx.activeView !== 'film-room') return;
-    const params = new URLSearchParams(window.location.search);
-    const zielReelId = params.get('reelId')?.trim();
+    if (basisView !== 'film-room') return;
+    const viewParams = new URLSearchParams(viewQuery);
+    const windowParams =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const zielReelId = (viewParams.get('reelId') ?? windowParams?.get('reelId') ?? '').trim();
     if (zielReelId && aktivesReel?.id !== zielReelId) {
       void oeffneReel(zielReelId);
     }
-  }, [ctx.activeView, aktivesReel?.id, oeffneReel]);
+  }, [basisView, viewQuery, aktivesReel?.id, oeffneReel]);
 
   const istSpaceAdminAnsicht =
-    ctx.activeView === 'space-library' || ctx.activeView === 'club-library';
+    basisView === 'space-library' || basisView === 'club-library';
   const darfHochladen = istStaffOderAdmin && !ctx.isReadOnly && !isZeroStorageDemo;
   const istGesperrt = ctx.space?.status === 'LOCKED';
   const istGast = ctx.effectiveRole === 'GUEST';
@@ -84,19 +87,19 @@ function VideoMainShell({ ctx }: { ctx: PluginLaufzeitKontext }) {
 
       {istSpaceAdminAnsicht ? (
         <ClubVideoManagementView ctx={ctx} />
-      ) : ctx.activeView === 'film-room' ? (
+      ) : basisView === 'film-room' ? (
         <FilmRoomView ctx={ctx} />
-      ) : ctx.activeView === 'sync-cut' && istStaffOderAdmin && !isZeroStorageDemo ? (
+      ) : basisView === 'sync-cut' && istStaffOderAdmin && !isZeroStorageDemo ? (
         <SyncAndCutView ctx={ctx} />
-      ) : ctx.activeView === 'playlists' ? (
+      ) : basisView === 'playlists' ? (
         <SmartPlaylistView ctx={ctx} />
-      ) : ctx.activeView === 'upload' && darfHochladen ? (
+      ) : basisView === 'upload' && darfHochladen ? (
         <UploadPanel ctx={ctx} inline />
       ) : (
         <DashboardView ctx={ctx} />
       )}
 
-      {ctx.activeView !== 'upload' && darfHochladen && <UploadPanel ctx={ctx} />}
+      {basisView !== 'upload' && darfHochladen && <UploadPanel ctx={ctx} />}
     </div>
   );
 }

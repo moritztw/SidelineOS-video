@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { ObjectLocation, PluginLaufzeitKontext } from '@sidelineos/plugin-sdk';
+import type {
+  ObjectLocation,
+  PluginLaufzeitKontext,
+  StorageDriverNodeStatus,
+  StorageNodeOwnerScope,
+  StoragePoolType,
+} from '@sidelineos/plugin-sdk';
 import { ArrowLeftRight, Check, Copy, HardDrive, X } from 'lucide-react';
 import { useVideoAnalysis } from '../context/VideoAnalysisContext';
 import { erstelleVideoTranslator } from '../i18n/woerterbuch';
@@ -10,6 +16,30 @@ function formatiereGroesse(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatierePoolTyp(poolType: StoragePoolType): string {
+  if (poolType === 'byo') return 'Eigener Pool (BYO)';
+  if (poolType === 'inherited') return 'Geerbt';
+  return 'System';
+}
+
+function formatierePoolStatus(status: StorageDriverNodeStatus): string {
+  if (status === 'DRAINING') return 'Wird geleert';
+  if (status === 'READONLY') return 'Nur Lesen';
+  return 'Aktiv';
+}
+
+function zuRelativemStoragePfad(rawKey: string): string {
+  const bereinigt = rawKey.trim().replace(/^\/+/, '');
+  return bereinigt.replace(/^(?:spaces|users|teams)\/[^/]+\/video(?:[-_]analysis)?\//, '');
+}
+
+function ermittleZielScopeApiBasis(apiBaseUrl: string, zielScopeAuswahl: string): string {
+  const basis = apiBaseUrl.replace(/\/(?:spaces\/[^/]+|me|user)\/?$/, '');
+  return zielScopeAuswahl === 'user'
+    ? `${basis}/me`
+    : `${basis}/spaces/${encodeURIComponent(zielScopeAuswahl)}`;
 }
 
 export function StorageActionsModal({
@@ -47,7 +77,7 @@ export function StorageActionsModal({
     );
     return anderer?.nodeId ?? storagePools.find((p) => p.status === 'ACTIVE')?.nodeId ?? '';
   });
-  const [migrationsModus, setMigrationsModus] = useState<'move' | 'copy'>('move');
+  const [cleanupDelayMinutes, setCleanupDelayMinutes] = useState<number>(60);
 
   // Ebene 2: Cross-Scope-Kopie (auch aus ARCHIVED / LOCKED erlaubt)
   const beschreibbareSpaces = useMemo(
@@ -87,16 +117,16 @@ export function StorageActionsModal({
     try {
       const res = await api.migriereReelPool(reel.id, {
         targetNodeId: zielPoolId,
-        deleteSource: migrationsModus === 'move',
+        cleanupDelayMinutes,
       });
-      if (res.result.failed.length > 0) {
+      if (res.result.failedCount > 0) {
         setFehler(
-          `Teilweise fehlgeschlagen (${res.result.failed.length} Dateien): ${res.result.failed[0]?.error ?? ''}`
+          `Teilweise fehlgeschlagen (${res.result.failedCount} Dateien): ${res.result.errors?.[0]?.message ?? ''}`
         );
       } else {
         setAktuellerPoolId(res.storageNodeId);
         setErfolg(
-          `${res.result.migrated.length} Dateien (${formatiereGroesse(res.result.bytesMigrated)}) in Pool "${zielPoolId}" übertragen.`
+          `${res.result.migratedCount} Dateien (${formatiereGroesse(res.result.bytesMoved)}) in Pool "${zielPoolId}" übertragen.`
         );
         if (onAktualisiert) await onAktualisiert();
       }
@@ -112,17 +142,119 @@ export function StorageActionsModal({
     setFehler(null);
     setErfolg(null);
     try {
-      const targetScope =
+      const targetOwnerScope: StorageNodeOwnerScope =
         zielScopeAuswahl === 'user'
-          ? ({ type: 'user' } as const)
-          : ({ type: 'space', spaceId: zielScopeAuswahl } as const);
-      const res = await api.kopiereReelInScope(reel.id, {
-        targetScope,
-        includeBreakdown,
-        targetTitle: kopieTitel.trim() || undefined,
+          ? `user:${ctx.user.uuid}`
+          : `space:${zielScopeAuswahl}`;
+      const neuerTitel = kopieTitel.trim() || `${reel.title} (Kopie)`;
+
+      if (!ctx.isReadOnly) {
+        const res = await api.kopiereReelInScope(reel.id, {
+          targetOwnerScope,
+          includeBreakdown,
+          targetTitle: neuerTitel,
+        });
+        setErfolg(
+          `Unabhängige Kopie erstellt (${res.copyResult.copiedCount} Dateien, ${formatiereGroesse(res.copyResult.bytesCopied)}).`
+        );
+        if (onAktualisiert) await onAktualisiert();
+        return;
+      }
+
+      // ARCHIVED / LOCKED Quell-Space: Core blockiert Plugin-POSTs im Read-Only-Space,
+      // erlaubt aber explizit GET-Routen + POST /_storage/copy-to-scope (2-Schritt-Kopie).
+      const detail = await api.holeReelDetails(reel.id);
+      const uniqueRelPaths: string[] = [];
+      const rawToRel = new Map<string, string>();
+      for (const play of detail.plays) {
+        for (const src of Object.values(play.sources)) {
+          if (!src.s3Key) continue;
+          const rel = zuRelativemStoragePfad(src.s3Key);
+          if (rel) {
+            rawToRel.set(src.s3Key, rel);
+            if (!uniqueRelPaths.includes(rel)) uniqueRelPaths.push(rel);
+          }
+        }
+      }
+
+      const copyStamp = Date.now();
+      const copyRes =
+        uniqueRelPaths.length > 0
+          ? await api.kopiereObjekteUeberGateway({
+              targetOwnerScope,
+              items: uniqueRelPaths.map((relPath) => ({
+                sourceKey: relPath,
+                targetKey: `reels/copy-${copyStamp}/${relPath.split('/').pop() || 'clip.mp4'}`,
+              })),
+            })
+          : {
+              targetOwnerScope,
+              targetNodeId: 'default',
+              copiedCount: 0,
+              failedCount: 0,
+              bytesCopied: 0,
+              items: [],
+              errors: [],
+            };
+
+      if (copyRes.failedCount > 0 && copyRes.copiedCount === 0) {
+        throw new Error(
+          `Kopieren der Videodateien fehlgeschlagen: ${copyRes.errors?.[0]?.message ?? 'Unbekannter Fehler'}`
+        );
+      }
+
+      const relToTargetKey = new Map<string, string>(
+        copyRes.items.map((item) => [item.sourceKey, item.targetKey])
+      );
+      const zielApiBasis = ermittleZielScopeApiBasis(ctx.apiBaseUrl, zielScopeAuswahl);
+      const zielIstUser = zielScopeAuswahl === 'user';
+      const createRes = await fetch(`${zielApiBasis}/reels`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: neuerTitel,
+          category: detail.reel.category,
+          eventDate: detail.reel.eventDate,
+          season: detail.reel.saison,
+          visibility: zielIstUser ? 'PRIVATE' : 'STAFF_ONLY',
+          shareScope: zielIstUser ? 'PRIVATE_ADMIN' : 'SPACE_MEMBERS',
+          storageNodeId: copyRes.targetNodeId || 'default',
+          plays: detail.plays.map((play) => ({
+            playNumber: play.playNumber,
+            breakdown: includeBreakdown ? play.breakdown : {},
+            sources: Object.fromEntries(
+              Object.entries(play.sources).map(([angleCode, src]) => {
+                const rel = rawToRel.get(src.s3Key);
+                return [
+                  angleCode,
+                  {
+                    fileName: src.fileName,
+                    s3Key: (rel && relToTargetKey.get(rel)) || src.s3Key,
+                    sourceMode: src.sourceMode,
+                    startMs: src.startMs,
+                    endMs: src.endMs,
+                    offsetMs: src.offsetMs ?? null,
+                    fileSizeBytes: src.fileSizeBytes ?? 0,
+                  },
+                ];
+              })
+            ),
+          })),
+        }),
       });
+
+      if (!createRes.ok) {
+        const errBody = (await createRes.json().catch(() => ({}))) as { fehler?: string; error?: string };
+        throw new Error(
+          errBody.fehler ??
+            errBody.error ??
+            `Anlegen der Reel-Metadaten im Zielbereich fehlgeschlagen (HTTP ${createRes.status}).`
+        );
+      }
+
       setErfolg(
-        `Unabhängige Kopie erstellt (${res.copyResult.copied.length} Dateien, ${formatiereGroesse(res.copyResult.bytesCopied)}).`
+        `Unabhängige Kopie erstellt (${copyRes.copiedCount} Dateien, ${formatiereGroesse(copyRes.bytesCopied)}).`
       );
       if (onAktualisiert) await onAktualisiert();
     } catch (err) {
@@ -201,8 +333,6 @@ export function StorageActionsModal({
                 const istAktuell = pool.nodeId === aktuellerPoolId;
                 const istBeschreibbar = pool.status === 'ACTIVE';
                 const ausgewaehlt = zielPoolId === pool.nodeId;
-                const verfuegbar =
-                  pool.availableBytes !== null ? formatiereGroesse(pool.availableBytes) : 'Unbegrenzt';
                 return (
                   <label
                     key={pool.nodeId}
@@ -229,12 +359,14 @@ export function StorageActionsModal({
                           {istAktuell ? ' (Aktuell)' : ''}
                         </div>
                         <div className="font-mono text-[11px] text-sl-muted video-tabular">
-                          {pool.nodeId} · {pool.status} · Frei: {verfuegbar}
+                          {pool.nodeId} · {formatierePoolTyp(pool.poolType)} · {formatierePoolStatus(pool.status)}
                         </div>
                       </div>
                     </div>
                     {!istBeschreibbar && (
-                      <span className="text-[11px] text-sl-muted shrink-0">Nur Lesen</span>
+                      <span className="text-[11px] text-sl-muted shrink-0">
+                        {formatierePoolStatus(pool.status)}
+                      </span>
                     )}
                   </label>
                 );
@@ -242,14 +374,15 @@ export function StorageActionsModal({
             </div>
 
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-sl-muted">Übertragungsmodus</span>
+              <span className="text-sl-muted">Bereinigung im Quell-Pool</span>
               <select
-                value={migrationsModus}
-                onChange={(e) => setMigrationsModus(e.target.value as 'move' | 'copy')}
+                value={cleanupDelayMinutes}
+                onChange={(e) => setCleanupDelayMinutes(Number(e.target.value))}
                 className="rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
               >
-                <option value="move">Verschieben (empfohlen · spart Speicher)</option>
-                <option value="copy">Kopieren (Original im Quell-Pool behalten)</option>
+                <option value={0}>Sofort (0 Min. · spart direkt Speicher)</option>
+                <option value={60}>Nach 60 Minuten (empfohlen)</option>
+                <option value={1440}>Nach 24 Stunden (Sicherheits-Puffer)</option>
               </select>
             </div>
 

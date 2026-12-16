@@ -56,9 +56,8 @@ declare module '@sidelineos/plugin-sdk' {
 
   export interface ActiveScope {
     type: ScopeTyp;
+    id: string;
     spaceId?: string;
-    /** Optionaler Komfort-Alias für Test-/Übergangs-Kontexte. */
-    id?: string;
   }
 
   export type NotificationPrioritaet = 'info' | 'warning' | 'urgent';
@@ -110,14 +109,18 @@ declare module '@sidelineos/plugin-sdk' {
     lockExpiresAt?: string | null;
     inheritParentAdmins: boolean;
     storageMode: SpaceStorageMode;
-    storageNodeId: string;
-    storageQuotaBytes: number | null;
-    storageUsedBytes: number;
-    storageSoftLimitPercent: number;
-    speicher?: SpeicherStatus;
+    speicher: SpeicherStatus;
+    /** Optionale Legacy-Felder für ältere Tests/Mocks; Core v0.3.0 liefert ausschließlich `speicher`. */
+    storageNodeId?: string;
+    storageQuotaBytes?: number | null;
+    storageUsedBytes?: number;
+    storageSoftLimitPercent?: number;
+    legacyClubId?: string | null;
+    legacyTeamId?: string | null;
     actorUri?: string | null;
     homeInstance?: string | null;
     metadata: Record<string, unknown>;
+    createdBy?: string | null;
     createdAt: string;
   }
 
@@ -321,64 +324,90 @@ declare module '@sidelineos/plugin-sdk' {
     expiresInSeconds?: number;
   }
 
+  export type StoragePoolType = 'system' | 'byo' | 'inherited';
+  export type StorageDriverNodeStatus = 'ACTIVE' | 'DRAINING' | 'READONLY';
+  export type StorageNodeOwnerScope = 'system' | `space:${string}` | `user:${string}`;
+
   export interface ScopePoolSummary {
     nodeId: string;
+    qualifiedNodeId: string;
+    driverId: string | null;
     label: string;
-    providerId?: string;
-    ownerScope: 'system' | `space:${string}` | `user:${string}`;
+    poolType: StoragePoolType;
+    ownerScope: StorageNodeOwnerScope;
+    status: StorageDriverNodeStatus;
     isDefault: boolean;
     isByo: boolean;
     inheritedFromSpaceId?: string | null;
-    status: 'ACTIVE' | 'DRAINING' | 'READ_ONLY' | 'OFFLINE';
-    quotaBytes: number | null;
-    usedBytes: number;
-    availableBytes: number | null;
   }
 
   export interface ObjectLocation {
     objectKey: string;
-    objectPath?: string;
     nodeId: string;
-    nodeLabel?: string;
-    sizeBytes: number;
+    driverId?: string | null;
+    poolType: StoragePoolType;
+    ownerScope: StorageNodeOwnerScope;
+    pluginId?: string | null;
     entityUri?: string | null;
+    sizeBytes?: number | null;
+    contentType?: string | null;
+    etag?: string | null;
     updatedAt?: string;
   }
 
   export interface MigrateScopeObjectsParams {
-    objectKeys: string[];
+    objectKeys?: string[];
+    entityUri?: string;
+    prefix?: string;
     targetNodeId: string;
-    deleteSource?: boolean;
+    cleanupDelayMinutes?: number;
   }
 
   export interface MigrateScopeObjectsResult {
-    migrated: Array<{ objectKey: string; fromNodeId: string; toNodeId: string; sizeBytes: number }>;
-    failed: Array<{ objectKey: string; error: string }>;
-    bytesMigrated: number;
+    jobId?: string;
+    targetNodeId: string;
+    migratedCount: number;
+    skippedCount: number;
+    failedCount: number;
+    bytesMoved: number;
+    cleanupScheduledAt?: string | null;
+    errors?: Array<{ objectKey: string; message: string }>;
+  }
+
+  export interface CopyScopeObjectsItem {
+    sourceKey: string;
+    targetKey: string;
+    entityUri?: string;
   }
 
   export interface CopyScopeObjectsParams {
-    targetScope: ActiveScope;
+    targetOwnerScope: `space:${string}` | `user:${string}`;
     targetNodeId?: string;
-    items: Array<{
-      sourceKey: string;
-      targetKey: string;
-      entityUri?: string;
-    }>;
+    items: CopyScopeObjectsItem[];
   }
 
   export interface CopyScopeObjectsResult {
-    copied: Array<{ sourceKey: string; targetKey: string; targetNodeId: string; sizeBytes: number }>;
-    failed: Array<{ sourceKey: string; error: string }>;
+    targetOwnerScope: `space:${string}` | `user:${string}`;
+    targetNodeId: string;
+    copiedCount: number;
+    failedCount: number;
     bytesCopied: number;
     quotaAlreadyUpdated?: boolean;
+    items: Array<{
+      sourceKey: string;
+      targetKey: string;
+      sizeBytes: number;
+      etag?: string;
+      nodeId: string;
+    }>;
+    errors?: Array<{ sourceKey: string; targetKey: string; message: string }>;
   }
 
   export interface PluginStorageScope {
     readonly prefix: string;
     getSignedUploadUrl(
       params: StoragePresignUploadParams
-    ): Promise<{ url: string; key: string; objectPath?: string; expiresIn: number; nodeId?: string }>;
+    ): Promise<{ url: string; key: string; objectPath: string; expiresIn: number; nodeId: string }>;
     getSignedDownloadUrl(
       params: StoragePresignDownloadParams
     ): Promise<{ url: string; key: string; expiresIn: number }>;
@@ -389,19 +418,25 @@ declare module '@sidelineos/plugin-sdk' {
       sizeBytes?: number;
       targetNodeId?: string;
       entityUri?: string;
-    }): Promise<{ uploadId: string; key: string; maxFileSizeBytes: number; nodeId?: string }>;
+    }): Promise<{ uploadId: string; key: string; maxFileSizeBytes: number; nodeId: string }>;
     getSignedMultipartPartUrl(params: {
       objectPath: string;
       uploadId: string;
       partNumber: number;
       expiresInSeconds?: number;
+      targetNodeId?: string;
     }): Promise<{ url: string; key: string; partNumber: number; expiresIn: number }>;
     completeMultipartUpload(params: {
       objectPath: string;
       uploadId: string;
       parts: StorageMultipartPartRef[];
+      targetNodeId?: string;
     }): Promise<{ key: string; etag?: string; location?: string }>;
-    abortMultipartUpload(params: { objectPath: string; uploadId: string }): Promise<void>;
+    abortMultipartUpload(params: {
+      objectPath: string;
+      uploadId: string;
+      targetNodeId?: string;
+    }): Promise<void>;
     deleteObject(objectPath: string, estimatedBytes?: number): Promise<void>;
     listAvailablePools?: () => Promise<ScopePoolSummary[]>;
     getObjectLocations?: (params?: {

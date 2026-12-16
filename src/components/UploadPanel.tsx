@@ -51,11 +51,10 @@ async function ermittleVideoDauerMs(file: File, fallbackMs: number): Promise<num
   });
 }
 
-function formatiereSpeicherKurz(bytes: number | null): string {
-  if (bytes === null) return 'Unbegrenzt';
-  if (bytes <= 0) return '0 MB';
-  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB frei`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB frei`;
+function formatierePoolTypKurz(poolType: 'system' | 'byo' | 'inherited'): string {
+  if (poolType === 'byo') return 'BYO';
+  if (poolType === 'inherited') return 'Geerbt';
+  return 'System';
 }
 
 export function UploadPanel({
@@ -431,9 +430,9 @@ export function UploadPanel({
                 const istBeschreibbar = pool.status === 'ACTIVE';
                 return (
                   <option key={pool.nodeId} value={pool.nodeId} disabled={!istBeschreibbar}>
-                    {pool.label} ({pool.status}) · {formatiereSpeicherKurz(pool.availableBytes)}
-                    {pool.isDefault ? ' · Standard' : ''}
-                    {!istBeschreibbar ? ' · Nur Lesen' : ''}
+                    {pool.label} ({formatierePoolTypKurz(pool.poolType)}) ·{' '}
+                    {pool.isDefault ? 'Standard' : pool.nodeId}
+                    {!istBeschreibbar ? ` · ${pool.status === 'DRAINING' ? 'Wird geleert' : 'Nur Lesen'}` : ''}
                   </option>
                 );
               })}
