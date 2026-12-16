@@ -206,6 +206,29 @@ test('Migrations-Checksummen 001–004 bleiben stabil und 005 ist additiv-idempo
   assert.match(mig5, /ADD COLUMN IF NOT EXISTS allowed_tags_json/);
   assert.match(mig5, /ADD COLUMN IF NOT EXISTS expires_at/);
   assert.match(mig5, /ADD COLUMN IF NOT EXISTS core_grant_id/);
+
+  // Sicherstellen, dass jede per ALTER TABLE / UPDATE / CREATE INDEX referenzierte Tabelle zuvor per CREATE TABLE erstellt wurde
+  const migDateien = [
+    'migrations/001_video_schema.sql',
+    'migrations/002_video_annotations_and_sharing.sql',
+    'migrations/003_sdk_v2_club_sharing_and_seasons.sql',
+    'migrations/004_ownership_shares_and_user_scope.sql',
+    'migrations/005_sdk_v3_unified_spaces_and_slots.sql',
+  ];
+  const erstellteTabellen = new Set();
+  for (const datei of migDateien) {
+    const sql = await fs.readFile(path.join(ROOT_DIR, datei), 'utf8');
+    for (const m of sql.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)/gi)) {
+      erstellteTabellen.add(m[1].toLowerCase());
+    }
+    for (const m of sql.matchAll(/(?:ALTER\s+TABLE|UPDATE|CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?[a-z_][a-z0-9_]*\s+ON)\s+([a-z_][a-z0-9_]*)/gi)) {
+      const tabelle = m[1].toLowerCase();
+      assert.ok(
+        erstellteTabellen.has(tabelle),
+        `${datei} referenziert unbekannte Tabelle "${tabelle}" (bekannt: ${Array.from(erstellteTabellen).join(', ')})`
+      );
+    }
+  }
 });
 
 test('Release-Packaging erzeugt valides USTAR video.tar.gz mit plugin.json, dist/ und 5 migrations/', async () => {

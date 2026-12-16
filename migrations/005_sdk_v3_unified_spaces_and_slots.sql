@@ -88,9 +88,9 @@ CREATE INDEX IF NOT EXISTS idx_mod_video_playlists_space
   ON mod_video_playlists (space_id);
 
 -- 5. Space-Registry: Vereinheitlichung der bekannten Spaces für Multi-Space-Übersichten
-ALTER TABLE mod_video_club_teams_registry
+ALTER TABLE mod_video_club_teams
   ADD COLUMN IF NOT EXISTS space_id TEXT NOT NULL DEFAULT '';
 
-UPDATE mod_video_club_teams_registry
+UPDATE mod_video_club_teams
 SET space_id = team_id
 WHERE space_id = '' AND team_id <> '';
