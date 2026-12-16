@@ -29,6 +29,6 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            build-release/video-analysis.tar.gz
-            build-release/video-analysis.tar.gz.sha256
+            build-release/video.tar.gz
+            build-release/video.tar.gz.sha256
             build-release/plugin.json

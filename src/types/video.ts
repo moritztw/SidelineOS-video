@@ -1,16 +1,27 @@
+import type {
+  GrantPermission,
+  ObjectLocation,
+  PrincipalRef,
+  ScopePoolSummary,
+  SpaceKind,
+  SpaceStatus,
+} from '@sidelineos/plugin-sdk';
+
 export type VideoKategorie = 'GAME' | 'PRACTICE' | 'SCOUTING' | 'SELF_SCOUT' | 'CUSTOM';
 
 /**
- * Sportartagnostische Anmerkungs- und Reel-Sichtbarkeit (SDK v2.0):
- * - STAFF_ONLY / COACHES_ONLY: Nur Team-Admins, Staff & Club-Admins
- * - ALL_MEMBERS / ALL_PLAYERS: Alle Teammitglieder
- * - GROUP:<Gruppenname>: Nur Mitglieder in ctx.userGroups mit passendem Namen
- * - UNIT_OFFENSE / UNIT_DEFENSE / UNIT_SPECIAL_TEAMS: Abwärtskompatible Legacy-Werte
+ * Sportartagnostische Anmerkungs- und Reel-Sichtbarkeit (SDK v3.0):
+ * - PRIVATE: Strikt nur für den eigenen Autor sichtbar (niemals für Admins/Staff)
+ * - STAFF_ONLY: Nur SPACE_ADMIN & STAFF
+ * - ALL_MEMBERS: Alle berechtigten Mitglieder im Space
+ * - TAG:<TagName>: Nur Mitglieder mit passendem Tag aus ctx.userTags (sportartagnostisch)
+ * - Legacy-Werte (COACHES_ONLY, ALL_PLAYERS, GROUP:*, UNIT_*) werden verlustfrei normalisiert.
  */
 export type SichtbarkeitsStufe =
   | 'PRIVATE'
   | 'STAFF_ONLY'
   | 'ALL_MEMBERS'
+  | `TAG:${string}`
   | `GROUP:${string}`
   | 'COACHES_ONLY'
   | 'ALL_PLAYERS'
@@ -18,8 +29,8 @@ export type SichtbarkeitsStufe =
   | 'UNIT_DEFENSE'
   | 'UNIT_SPECIAL_TEAMS';
 
-export type VideoOwnerScope = `user:${string}` | `club:${string}`;
-export type VideoTargetScope = `user:${string}` | `team:${string}` | `club:${string}`;
+export type VideoOwnerScope = `user:${string}` | `space:${string}`;
+export type VideoTargetScope = PrincipalRef;
 
 export type VideoSharePermission =
   | 'video:view'
@@ -28,13 +39,18 @@ export type VideoSharePermission =
   | 'video:manage'
   | 'video:share';
 
+export type VideoSharePresetId = 'viewer' | 'collaborator' | 'manager';
+
 export interface VideoShareEintrag {
   id: string;
   reelId: string;
   targetScope: VideoTargetScope;
   targetLabel: string;
   permissions: VideoSharePermission[];
+  coreGrantPermission?: GrantPermission;
+  coreGrantId?: string | null;
   allowedFields?: string[] | null;
+  expiresAt?: string | null;
   grantedByUserId: string;
   createdAt: string;
   updatedAt: string;
@@ -49,32 +65,34 @@ export interface ScopeSpeicherInfo {
   quotaBytes: number | null;
   usedBytes: number;
   istByoNode: boolean;
+  storageMode?: 'own' | 'inherit_parent';
+  storageNodeId?: string;
   reason?: string;
 }
 
-/**
- * Vereins- und Team-Freigabe-Umfang eines Video-Reels (#10):
- * - PRIVATE_ADMIN: Nur Uploader, Team-Admins & Club-Admins
- * - TEAM_ONLY: Standard — nur das Besitzer-Team
- * - CLUB_WIDE: Für alle Teams des Vereins sichtbar
- * - SELECTED_TEAMS: Gezielt für ausgewählte Unterteams freigegeben
- */
-export type ReelShareScope = 'PRIVATE_ADMIN' | 'TEAM_ONLY' | 'CLUB_WIDE' | 'SELECTED_TEAMS';
+export type ReelStoragePoolInfo = ScopePoolSummary;
+export type ReelObjectLocation = ObjectLocation;
 
 /**
- * Rechte-Modus eines Teams auf einem Reel (#10):
- * - OWNER: Quell-Team (volle Kontrolle)
- * - READ_ONLY: Empfänger-Team darf ansehen & im Film Room abspielen, aber nicht bearbeiten
- * - OWN_BREAKDOWN: Empfänger-Team führt ein eigenes Breakdown & eigene Anmerkungen auf derselben Zero-Copy-Videodatei
+ * Space-Grundsichtbarkeit eines Video-Reels (Schicht A des neuen 2-Schichten-Modells):
+ * - PRIVATE_ADMIN: Nur Eigentümer, SPACE_ADMIN & STAFF
+ * - SPACE_MEMBERS (bzw. Legacy TEAM_ONLY): Alle aktiven Mitglieder im Eigentümer-Space
+ * - SELECTED_TAGS: Nur Mitglieder mit passenden Space-Tags (plus SPACE_ADMIN & STAFF)
+ * - Legacy-Werte (CLUB_WIDE, SELECTED_TEAMS) bleiben abwärtskompatibel lesbar.
  */
+export type ReelShareScope =
+  | 'PRIVATE_ADMIN'
+  | 'SPACE_MEMBERS'
+  | 'SELECTED_TAGS'
+  | 'TEAM_ONLY'
+  | 'CLUB_WIDE'
+  | 'SELECTED_TEAMS';
+
 export type ReelAccessMode = 'OWNER' | 'READ_ONLY' | 'OWN_BREAKDOWN';
 
 export type WinkelCode = 'SIDELINE' | 'ENDZONE' | 'TIGHT' | (string & {});
-
 export type QuellenModus = 'CLIP_FILE' | 'TIME_SLICE';
-
 export type EckPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
-
 export type NotizStatus = 'DRAFT' | 'PUBLISHED';
 
 export type TelestrationWerkzeug =
@@ -183,29 +201,44 @@ export interface GruppenFarbEintrag {
 
 export interface AnmerkungsFreigabeKonfig {
   enabled: boolean;
+  /** Entkoppelt Zeichenfarbe von der Sichtbarkeits-Zielgruppe (Standard ab v3.0: true). */
+  decoupleColorFromVisibility?: boolean;
   staffColor: string;
   allMembersColor: string;
+  /** Optionale sportartagnostische Space-Tag-Presets mit Vorschlagsfarbe (Standard leer). */
   groupColors: GruppenFarbEintrag[];
-  /** Abwärtskompatible Zuordnungstabelle (automatisch synchronisiert). */
   colorMap?: Record<string, string>;
 }
 
 export interface PluginSaisonEintrag {
   id: string;
-  clubId: string;
+  clubId?: string;
   teamId: string;
+  spaceId?: string;
   name: string;
   isActive: boolean;
   sortOrder: number;
   createdAt: string;
 }
 
+export interface SpaceKurzInfo {
+  spaceId: string;
+  name: string;
+  slug: string;
+  kind?: SpaceKind;
+  status: SpaceStatus;
+  accentColor?: string;
+  depth?: number;
+  lastSeenAt?: string;
+}
+
 export interface ClubTeamInfo {
   clubId: string;
   teamId: string;
+  spaceId?: string;
   teamName: string;
   teamSlug: string;
-  teamStatus: 'ACTIVE' | 'ARCHIVED';
+  teamStatus: SpaceStatus;
   lastSeenAt: string;
 }
 
@@ -267,12 +300,16 @@ export interface VideoReelEintrag {
   id: string;
   accessId: string;
   teamId: string;
+  spaceId?: string;
   clubId?: string;
   saison: string;
   title: string;
   category: VideoKategorie;
   eventDate: string;
+  eventUri?: string | null;
+  storageNodeId?: string;
   visibility: SichtbarkeitsStufe;
+  allowedTags?: string[];
   angles: WinkelCode[];
   playCount: number;
   sharedFromTeamId?: string | null;
@@ -285,6 +322,7 @@ export interface VideoReelEintrag {
   canManageSharing?: boolean;
   canDelete?: boolean;
   ownerScope?: VideoOwnerScope | string;
+  ownerSpaceId?: string | null;
   ownerTeamId?: string | null;
   createdByUserId?: string;
   effectivePermissions?: VideoSharePermission[];
@@ -302,12 +340,15 @@ export interface VideoReelEintrag {
 export interface ClubReelUebersicht {
   reelId: string;
   ownerClubId: string;
+  ownerSpaceId?: string;
   ownerTeamId: string;
   ownerTeamName: string;
   season: string;
   title: string;
   category: VideoKategorie;
   eventDate: string;
+  eventUri?: string | null;
+  storageNodeId?: string;
   visibility: SichtbarkeitsStufe;
   shareScope: ReelShareScope;
   clubWideAccessMode: Exclude<ReelAccessMode, 'OWNER'>;
@@ -333,6 +374,7 @@ export interface TaggingFeldKonfig {
 
 export interface TeamTaggingSchema {
   teamId: string;
+  spaceId?: string;
   fields: TaggingFeldKonfig[];
   dictionary: Record<string, string[]>;
   annotationSharing?: AnmerkungsFreigabeKonfig;
@@ -388,6 +430,7 @@ export interface PlaylistFilterRegel {
 export interface SmartPlaylist {
   id: string;
   teamId: string;
+  spaceId?: string;
   name: string;
   description: string;
   season: string;

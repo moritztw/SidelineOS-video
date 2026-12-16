@@ -41,9 +41,9 @@ export function SmartPlaylistView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     setAktiverPlaylistFilterIds,
   } = useVideoAnalysis();
 
-  const teamId = ctx.team?.id ?? 'team';
-  const istStaffOderAdmin = istStaffOderAdminRolle(ctx.effektiveTeamRolle);
-  const schema = teamSchema ?? erstelleStandardTeamSchema(teamId);
+  const spaceId = ctx.space?.id ?? `user:${ctx.user.uuid}`;
+  const istStaffOderAdmin = istStaffOderAdminRolle(ctx.effectiveRole);
+  const schema = teamSchema ?? erstelleStandardTeamSchema(spaceId);
   const aktiveFelder = schema.fields.filter((f) => f.aktiv);
   const sharingKonfig = useMemo(
     () => bereinigeAnmerkungsKonfig(schema.annotationSharing),
@@ -67,24 +67,35 @@ export function SmartPlaylistView({ ctx }: { ctx: PluginLaufzeitKontext }) {
         ...tel,
         elements: filtereTelestrationElementeFuerBenutzer(
           tel.elements,
-          ctx.effektiveTeamRolle,
-          ctx.userGroups,
-          sharingKonfig.enabled
+          ctx.effectiveRole,
+          ctx.userTags,
+          sharingKonfig.enabled,
+          ctx.user.uuid
         ),
       }))
       .filter((tel) => tel.elements.length > 0);
     const sichtbareNotizen = notizen.filter(
       (n) =>
-        (istStaffOderAdmin || n.status === 'PUBLISHED') &&
+        (istStaffOderAdmin || n.status === 'PUBLISHED' || n.authorUuid === ctx.user.uuid) &&
         istAnmerkungFuerBenutzerSichtbar(
           n.visibility,
-          ctx.effektiveTeamRolle,
-          ctx.userGroups,
-          sharingKonfig.enabled
+          ctx.effectiveRole,
+          ctx.userTags,
+          sharingKonfig.enabled,
+          n.authorUuid,
+          ctx.user.uuid
         )
     );
     return sammlePlayAnmerkungsZaehler(sichtbareTel, sichtbareNotizen);
-  }, [telestrations, notizen, ctx.effektiveTeamRolle, ctx.userGroups, istStaffOderAdmin, sharingKonfig.enabled]);
+  }, [
+    telestrations,
+    notizen,
+    ctx.effectiveRole,
+    ctx.userTags,
+    ctx.user.uuid,
+    istStaffOderAdmin,
+    sharingKonfig.enabled,
+  ]);
 
   const handleRegelHinzufuegen = () => {
     setRegeln((alt) => [
@@ -115,7 +126,7 @@ export function SmartPlaylistView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     });
     const neu: SmartPlaylist = {
       id: res.id,
-      teamId,
+      teamId: spaceId,
       name: name.trim(),
       description: `${regeln.length} Filterregeln (${matchMode})`,
       season: aktiveSaisonName,

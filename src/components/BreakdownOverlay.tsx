@@ -1,5 +1,5 @@
 import { useMemo, useRef } from 'react';
-import type { TeamRolle } from '@sidelineos/plugin-sdk';
+import type { SpaceRolle } from '@sidelineos/plugin-sdk';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { istStaffOderAdminRolle } from '../services/annotationVisibility';
 import {
@@ -18,7 +18,7 @@ interface BreakdownOverlayProps {
   play: PlayEintrag;
   vorherigesPlay?: PlayEintrag;
   schema: TeamTaggingSchema;
-  teamRolle: TeamRolle | null;
+  teamRolle: SpaceRolle | null;
   readOnly?: boolean;
   erlaubteSpalten?: string[] | null;
   hotkeyLabel: string;

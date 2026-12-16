@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import type { ScopePoolSummary } from '@sidelineos/plugin-sdk';
 import { erstelleVideoApi, type ApiFetchFn, type VideoApiClient } from '../services/apiClient';
 import { STANDARD_HOTKEYS } from '../services/frameAndHotkeys';
 import { erstelleStandardTeamSchema } from '../services/taggingEngine';
@@ -28,6 +29,7 @@ interface VideoAnalysisContextWert {
   laedtReels: boolean;
   fehler: string | null;
   storageStatus: ScopeSpeicherInfo | null;
+  storagePools: ScopePoolSummary[];
   isZeroStorageDemo: boolean;
   seasons: PluginSaisonEintrag[];
   gewaehlteSaison: string;
@@ -40,10 +42,12 @@ interface VideoAnalysisContextWert {
   userPrefs: BenutzerVideoPraeferenzen | null;
   playlists: SmartPlaylist[];
   uploadModalOffen: boolean;
+  pendingEventUri: string | null;
   aktiverPlaylistFilterIds: string[] | null;
   setGewaehlteSaison: (saison: string) => void;
   setSeasons: (seasons: PluginSaisonEintrag[]) => void;
   setUploadModalOffen: (offen: boolean) => void;
+  setPendingEventUri: (uri: string | null) => void;
   setAktiverPlaylistFilterIds: (ids: string[] | null) => void;
   setFehler: (msg: string | null) => void;
   ladeBasisDaten: (scopeId: string, season: string, userUuid: string) => Promise<void>;
@@ -74,6 +78,7 @@ export function VideoAnalysisProvider({
   const [laedtReels, setLaedtReels] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
   const [storageStatus, setStorageStatus] = useState<ScopeSpeicherInfo | null>(null);
+  const [storagePools, setStoragePools] = useState<ScopePoolSummary[]>([]);
   const [isZeroStorageDemo, setIsZeroStorageDemo] = useState(false);
   const [seasons, setSeasons] = useState<PluginSaisonEintrag[]>([]);
   const [gewaehlteSaison, setGewaehlteSaison] = useState<string>('ALL');
@@ -86,6 +91,7 @@ export function VideoAnalysisProvider({
   const [userPrefs, setUserPrefs] = useState<BenutzerVideoPraeferenzen | null>(null);
   const [playlists, setPlaylists] = useState<SmartPlaylist[]>([]);
   const [uploadModalOffen, setUploadModalOffen] = useState(false);
+  const [pendingEventUri, setPendingEventUri] = useState<string | null>(null);
   const [aktiverPlaylistFilterIds, setAktiverPlaylistFilterIds] = useState<string[] | null>(null);
 
   const ladeBasisDaten = useCallback(
@@ -93,24 +99,27 @@ export function VideoAnalysisProvider({
       setLaedtReels(true);
       setFehler(null);
       try {
-        const [reelsRes, schemaRes, prefsRes, plRes, seasonsRes, clubTeamsRes] = await Promise.all([
-          api.holeReels(season),
-          api.holeSchema().catch(() => ({ schema: erstelleStandardTeamSchema(scopeId) })),
-          api.holePraeferenzen().catch(() => ({
-            prefs: {
-              userUuid,
-              hotkeys: STANDARD_HOTKEYS,
-              defaultCorner: 'top-right' as const,
-              defaultPlaybackRate: 1,
-              autoStopEnabled: true,
-              updatedAt: new Date().toISOString(),
-            },
-          })),
-          api.holePlaylists(season).catch(() => ({ playlists: [] as SmartPlaylist[] })),
-          api.holeSaisons().catch(() => ({ seasons: [] as PluginSaisonEintrag[] })),
-          api.holeClubTeams().catch(() => ({ teams: [] as ClubTeamInfo[] })),
-        ]);
+        const [reelsRes, schemaRes, prefsRes, plRes, seasonsRes, clubTeamsRes, poolsRes] =
+          await Promise.all([
+            api.holeReels(season),
+            api.holeSchema().catch(() => ({ schema: erstelleStandardTeamSchema(scopeId) })),
+            api.holePraeferenzen().catch(() => ({
+              prefs: {
+                userUuid,
+                hotkeys: STANDARD_HOTKEYS,
+                defaultCorner: 'top-right' as const,
+                defaultPlaybackRate: 1,
+                autoStopEnabled: true,
+                updatedAt: new Date().toISOString(),
+              },
+            })),
+            api.holePlaylists(season).catch(() => ({ playlists: [] as SmartPlaylist[] })),
+            api.holeSaisons().catch(() => ({ seasons: [] as PluginSaisonEintrag[] })),
+            api.holeClubTeams().catch(() => ({ teams: [] as ClubTeamInfo[] })),
+            api.holeStoragePools().catch(() => ({ pools: [] as ScopePoolSummary[] })),
+          ]);
         setReels(reelsRes.reels);
+        setStoragePools(poolsRes.pools ?? []);
         if (reelsRes.storageStatus) {
           setStorageStatus(reelsRes.storageStatus);
           setIsZeroStorageDemo(
@@ -176,6 +185,7 @@ export function VideoAnalysisProvider({
         laedtReels,
         fehler,
         storageStatus,
+        storagePools,
         isZeroStorageDemo,
         seasons,
         gewaehlteSaison,
@@ -188,10 +198,12 @@ export function VideoAnalysisProvider({
         userPrefs,
         playlists,
         uploadModalOffen,
+        pendingEventUri,
         aktiverPlaylistFilterIds,
         setGewaehlteSaison,
         setSeasons,
         setUploadModalOffen,
+        setPendingEventUri,
         setAktiverPlaylistFilterIds,
         setFehler,
         ladeBasisDaten,

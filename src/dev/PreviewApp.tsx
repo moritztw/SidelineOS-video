@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  ActiveScope,
   BenutzerKonto,
-  ClubKontext,
-  ClubRolle,
+  MemberSpaceSummary,
   PluginLaufzeitKontext,
   PluginSettingsPanelProps,
-  TeamKontext,
-  TeamRolle,
+  ScopePoolSummary,
+  SettingsPanelZiel,
+  SpaceKontext,
+  SpaceRolle,
 } from '@sidelineos/plugin-sdk';
 import type { ApiFetchFn } from '../services/apiClient';
 import plugin from '../client';
@@ -17,13 +19,13 @@ import {
   istStaffOderAdminRolle,
   normalisiereSichtbarkeit,
 } from '../services/annotationVisibility';
-import { STANDARD_HOTKEYS } from '../services/frameAndHotkeys';
-import { erstelleStandardTeamSchema } from '../services/taggingEngine';
 import {
   erstelleDemoReelDetail,
   erstelleDemoReelUebersicht,
   istDemoReelId,
 } from '../services/demoFallback';
+import { STANDARD_HOTKEYS } from '../services/frameAndHotkeys';
+import { erstelleStandardTeamSchema } from '../services/taggingEngine';
 import type {
   BenutzerVideoPraeferenzen,
   ClubReelUebersicht,
@@ -37,83 +39,23 @@ import type {
   ReelAccessMode,
   ReelShareScope,
   SmartPlaylist,
-  TeamReelFreigabeEintrag,
   TeamTaggingSchema,
   VideoReelEintrag,
   VideoShareEintrag,
 } from '../types/video';
 
 interface SpeicherZustand {
-  seasonsByTeam: Record<string, PluginSaisonEintrag[]>;
+  seasonsByScope: Record<string, PluginSaisonEintrag[]>;
   reels: VideoReelEintrag[];
   plays: PlayEintrag[];
   telestrations: FrameTelestration[];
   notizen: CoachNotiz[];
-  schemaByTeam: Record<string, TeamTaggingSchema>;
+  schemaByScope: Record<string, TeamTaggingSchema>;
   prefs: BenutzerVideoPraeferenzen;
   playlists: SmartPlaylist[];
   shareLinks: Array<PublicShareLinkInfo & { token: string }>;
   videoShares: VideoShareEintrag[];
 }
-
-const DEMO_CLUB: ClubKontext = {
-  id: 'club-eagles',
-  name: 'Munich Eagles e.V.',
-  slug: 'munich-eagles',
-  speicher: {
-    nodeId: 'local-preview',
-    usedBytes: 1_850_000_000,
-    quotaBytes: 10_737_418_240,
-    softLimitPercent: 80,
-    auslastungProzent: 17,
-    softLimitErreicht: false,
-    hardLimitErreicht: false,
-  },
-  metadata: {},
-  erstelltAm: '2026-01-10T10:00:00.000Z',
-};
-
-const DEMO_TEAMS: TeamKontext[] = [
-  {
-    id: 'team-seniors',
-    clubId: DEMO_CLUB.id,
-    name: 'Seniors (Herren)',
-    slug: 'seniors',
-    status: 'ACTIVE',
-    akzentFarbe: '#D97706',
-    metadata: {},
-    erstelltAm: '2026-01-10T10:00:00.000Z',
-  },
-  {
-    id: 'team-u19',
-    clubId: DEMO_CLUB.id,
-    name: 'U19 Juniors',
-    slug: 'u19',
-    status: 'ACTIVE',
-    akzentFarbe: '#2563EB',
-    metadata: {},
-    erstelltAm: '2026-01-10T10:00:00.000Z',
-  },
-  {
-    id: 'team-u16-archiv',
-    clubId: DEMO_CLUB.id,
-    name: 'U16 (Archiv 2024)',
-    slug: 'u16-2024',
-    status: 'ARCHIVED',
-    akzentFarbe: '#64748B',
-    metadata: {},
-    erstelltAm: '2024-01-10T10:00:00.000Z',
-  },
-];
-
-const CLUB_TEAM_INFOS: ClubTeamInfo[] = DEMO_TEAMS.map((t) => ({
-  clubId: DEMO_CLUB.id,
-  teamId: t.id,
-  teamName: t.name,
-  teamSlug: t.slug,
-  teamStatus: t.status,
-  lastSeenAt: '2026-11-28T10:00:00.000Z',
-}));
 
 const DEMO_USER: BenutzerKonto = {
   uuid: 'user-coach-1',
@@ -122,30 +64,197 @@ const DEMO_USER: BenutzerKonto = {
   email: 'coach@munich-eagles.de',
   istSysadmin: true,
   preferredLocale: 'de',
+  speicher: {
+    nodeId: 'pool-hot-nvme',
+    usedBytes: 420_000_000,
+    quotaBytes: 5_368_709_120,
+    softLimitPercent: 80,
+    auslastungProzent: 8,
+    softLimitErreicht: false,
+    hardLimitErreicht: false,
+  },
   metadata: {},
   erstelltAm: '2026-01-10T10:00:00.000Z',
 };
 
+const DEMO_SPACES: SpaceKontext[] = [
+  {
+    id: 'space-seniors',
+    parentSpaceId: 'space-club-eagles',
+    rootSpaceId: 'space-club-eagles',
+    depth: 1,
+    slug: 'seniors',
+    name: 'Seniors (Herren)',
+    kind: 'team',
+    description: '1. Mannschaft',
+    accentColor: '#D97706',
+    visibility: 'org',
+    joinPolicy: 'invite_only',
+    memberListVisibility: 'members',
+    status: 'ACTIVE',
+    inheritParentAdmins: true,
+    storageMode: 'own',
+    storageNodeId: 'pool-hot-nvme',
+    storageQuotaBytes: 10_737_418_240,
+    storageUsedBytes: 1_850_000_000,
+    storageSoftLimitPercent: 80,
+    speicher: {
+      nodeId: 'pool-hot-nvme',
+      usedBytes: 1_850_000_000,
+      quotaBytes: 10_737_418_240,
+      softLimitPercent: 80,
+      auslastungProzent: 17,
+      softLimitErreicht: false,
+      hardLimitErreicht: false,
+    },
+    metadata: {},
+    createdAt: '2026-01-10T10:00:00.000Z',
+  },
+  {
+    id: 'space-u19',
+    parentSpaceId: 'space-club-eagles',
+    rootSpaceId: 'space-club-eagles',
+    depth: 1,
+    slug: 'u19',
+    name: 'U19 Juniors',
+    kind: 'team',
+    description: 'Jugendbereich',
+    accentColor: '#2563EB',
+    visibility: 'org',
+    joinPolicy: 'invite_only',
+    memberListVisibility: 'members',
+    status: 'ACTIVE',
+    inheritParentAdmins: true,
+    storageMode: 'inherit_parent',
+    storageNodeId: 'pool-hot-nvme',
+    storageQuotaBytes: 10_737_418_240,
+    storageUsedBytes: 620_000_000,
+    storageSoftLimitPercent: 80,
+    speicher: {
+      nodeId: 'pool-hot-nvme',
+      usedBytes: 620_000_000,
+      quotaBytes: 10_737_418_240,
+      softLimitPercent: 80,
+      auslastungProzent: 6,
+      softLimitErreicht: false,
+      hardLimitErreicht: false,
+    },
+    metadata: {},
+    createdAt: '2026-01-10T10:00:00.000Z',
+  },
+  {
+    id: 'space-archiv-2024',
+    parentSpaceId: 'space-club-eagles',
+    rootSpaceId: 'space-club-eagles',
+    depth: 1,
+    slug: 'u16-2024',
+    name: 'U16 (Archiv 2024)',
+    kind: 'team',
+    description: 'Archivierter Space',
+    accentColor: '#64748B',
+    visibility: 'private',
+    joinPolicy: 'invite_only',
+    memberListVisibility: 'members',
+    status: 'ARCHIVED',
+    inheritParentAdmins: true,
+    storageMode: 'own',
+    storageNodeId: 'pool-archive-s3',
+    storageQuotaBytes: 5_368_709_120,
+    storageUsedBytes: 2_100_000_000,
+    storageSoftLimitPercent: 80,
+    speicher: {
+      nodeId: 'pool-archive-s3',
+      usedBytes: 2_100_000_000,
+      quotaBytes: 5_368_709_120,
+      softLimitPercent: 80,
+      auslastungProzent: 39,
+      softLimitErreicht: false,
+      hardLimitErreicht: false,
+    },
+    metadata: {},
+    createdAt: '2024-01-10T10:00:00.000Z',
+  },
+  {
+    id: 'space-locked-sync',
+    parentSpaceId: 'space-club-eagles',
+    rootSpaceId: 'space-club-eagles',
+    depth: 1,
+    slug: 'sync-lock',
+    name: 'Scouting (Gesperrt)',
+    kind: 'group',
+    description: 'Migration/Lock aktiv',
+    accentColor: '#F59E0B',
+    visibility: 'private',
+    joinPolicy: 'invite_only',
+    memberListVisibility: 'admins_only',
+    status: 'LOCKED',
+    lockOwnerNode: 'sync-node-eu-1',
+    lockExpiresAt: '2026-12-31T23:59:59.000Z',
+    inheritParentAdmins: true,
+    storageMode: 'own',
+    storageNodeId: 'pool-hot-nvme',
+    storageQuotaBytes: 5_368_709_120,
+    storageUsedBytes: 900_000_000,
+    storageSoftLimitPercent: 80,
+    metadata: {},
+    createdAt: '2026-03-01T10:00:00.000Z',
+  },
+];
+
+const DEMO_POOLS: ScopePoolSummary[] = [
+  {
+    nodeId: 'pool-hot-nvme',
+    label: 'Hot NVMe (Standard)',
+    providerId: 'local-nvme',
+    ownerScope: 'space:space-seniors',
+    isDefault: true,
+    isByo: false,
+    status: 'ACTIVE',
+    quotaBytes: 10_737_418_240,
+    usedBytes: 1_850_000_000,
+    availableBytes: 8_887_418_240,
+  },
+  {
+    nodeId: 'pool-archive-s3',
+    label: 'Archiv S3 (Cold Storage)',
+    providerId: 'cloudflare-r2',
+    ownerScope: 'space:space-seniors',
+    isDefault: false,
+    isByo: true,
+    status: 'ACTIVE',
+    quotaBytes: 107_374_182_400,
+    usedBytes: 12_400_000_000,
+    availableBytes: 94_974_182_400,
+  },
+];
+
+const DEMO_EVENT_URI = 'sideline://calendar/event/evt-demo-heimspiel-1';
+
 function erstelleInitialSpeicher(): SpeicherZustand {
   const now = new Date().toISOString();
-  const seasonsByTeam: Record<string, PluginSaisonEintrag[]> = {};
-  const schemaByTeam: Record<string, TeamTaggingSchema> = {};
+  const seasonsByScope: Record<string, PluginSaisonEintrag[]> = {};
+  const schemaByScope: Record<string, TeamTaggingSchema> = {};
 
-  for (const t of DEMO_TEAMS) {
-    seasonsByTeam[t.id] = [
-      { id: `ssn-${t.id}-2026`, clubId: DEMO_CLUB.id, teamId: t.id, name: '2026', isActive: true, sortOrder: 100, createdAt: now },
-      { id: `ssn-${t.id}-2025`, clubId: DEMO_CLUB.id, teamId: t.id, name: '2025', isActive: false, sortOrder: 90, createdAt: now },
+  for (const sp of DEMO_SPACES) {
+    seasonsByScope[sp.id] = [
+      { id: `ssn-${sp.id}-2026`, clubId: sp.rootSpaceId, teamId: sp.id, name: '2026', isActive: true, sortOrder: 100, createdAt: now },
+      { id: `ssn-${sp.id}-2025`, clubId: sp.rootSpaceId, teamId: sp.id, name: '2025', isActive: false, sortOrder: 90, createdAt: now },
     ];
-    schemaByTeam[t.id] = erstelleStandardTeamSchema(t.id);
+    schemaByScope[sp.id] = erstelleStandardTeamSchema(sp.id);
   }
+  const userScopeId = `user:${DEMO_USER.uuid}`;
+  seasonsByScope[userScopeId] = [
+    { id: 'ssn-user-2026', clubId: '', teamId: userScopeId, name: '2026', isActive: true, sortOrder: 100, createdAt: now },
+  ];
+  schemaByScope[userScopeId] = erstelleStandardTeamSchema(userScopeId);
 
   return {
-    seasonsByTeam,
+    seasonsByScope,
     reels: [],
     plays: [],
     telestrations: [],
     notizen: [],
-    schemaByTeam,
+    schemaByScope,
     prefs: {
       userUuid: DEMO_USER.uuid,
       hotkeys: STANDARD_HOTKEYS,
@@ -160,53 +269,74 @@ function erstelleInitialSpeicher(): SpeicherZustand {
   };
 }
 
-type RollenPreset = 'CLUB_ADMIN' | 'TEAM_ADMIN' | 'STAFF' | 'MEMBER';
-
 export function PreviewApp() {
   const [speicher] = useState<SpeicherZustand>(() => erstelleInitialSpeicher());
-  const [aktivesTeamId, setAktivesTeamId] = useState<string>(DEMO_TEAMS[0].id);
+  const [scopeAuswahl, setScopeAuswahl] = useState<string>(DEMO_SPACES[0].id);
   const [zeroStorageModus, setZeroStorageModus] = useState<boolean>(false);
-  const [rollenPreset, setRollenPreset] = useState<RollenPreset>('CLUB_ADMIN');
-  const [gruppenPreset, setGruppenPreset] = useState<'ALL' | 'Offense' | 'Defense' | 'Special Teams' | 'NONE'>('Offense');
+  const [rolle, setRolle] = useState<SpaceRolle>('SPACE_ADMIN');
+  const [tagPreset, setTagPreset] = useState<'ALL' | 'Angriff' | 'Abwehr' | 'Torhüter' | 'NONE'>('Angriff');
   const [aktiveRoute, setAktiveRoute] = useState<string>('library');
-  const [ansicht, setAnsicht] = useState<'plugin' | 'settings' | 'share'>('plugin');
-  const [settingsZiel, setSettingsZiel] = useState<'account' | 'club' | 'system'>('club');
+  const [ansicht, setAnsicht] = useState<'plugin' | 'settings' | 'event-slot' | 'share'>('plugin');
+  const [settingsZiel, setSettingsZiel] = useState<SettingsPanelZiel>('space');
   const [shareToken, setShareToken] = useState<string | null>(null);
   const [themeModus, setThemeModus] = useState<'light' | 'dark'>('light');
 
-  const aktivesTeam = useMemo(
-    () => DEMO_TEAMS.find((t) => t.id === aktivesTeamId) ?? DEMO_TEAMS[0],
-    [aktivesTeamId]
+  const istUserScope = scopeAuswahl === '__USER__';
+  const aktiverSpace = useMemo(
+    () => (istUserScope ? null : DEMO_SPACES.find((s) => s.id === scopeAuswahl) ?? DEMO_SPACES[0]),
+    [istUserScope, scopeAuswahl]
+  );
+  const workspaceId = istUserScope ? `user:${DEMO_USER.uuid}` : aktiverSpace!.id;
+  const activeScope: ActiveScope = istUserScope
+    ? { type: 'user', id: DEMO_USER.uuid }
+    : { type: 'space', spaceId: aktiverSpace!.id, id: aktiverSpace!.id };
+
+  const effectiveRole: SpaceRolle | null = istUserScope ? 'SPACE_ADMIN' : rolle;
+  const isReadOnly =
+    !istUserScope &&
+    (aktiverSpace?.status === 'ARCHIVED' ||
+      aktiverSpace?.status === 'LOCKED' ||
+      rolle === 'GUEST');
+
+  const userTags = useMemo<string[]>(() => {
+    if (tagPreset === 'ALL') return ['Angriff', 'Abwehr', 'Torhüter'];
+    if (tagPreset === 'NONE') return [];
+    return [tagPreset];
+  }, [tagPreset]);
+
+  const memberSpaces = useMemo<MemberSpaceSummary[]>(
+    () =>
+      DEMO_SPACES.map((s) => ({
+        spaceId: s.id,
+        parentSpaceId: s.parentSpaceId,
+        rootSpaceId: s.rootSpaceId,
+        depth: s.depth,
+        slug: s.slug,
+        name: s.name,
+        kind: s.kind,
+        accentColor: s.accentColor,
+        status: s.status,
+        effectiveRole: s.id === aktiverSpace?.id ? rolle : 'SPACE_ADMIN',
+        tags: userTags,
+      })),
+    [aktiverSpace?.id, rolle, userTags]
   );
 
-  const clubRolle: ClubRolle = rollenPreset === 'CLUB_ADMIN' ? 'CLUB_ADMIN' : 'CLUB_MEMBER';
-  const effektiveTeamRolle: TeamRolle =
-    rollenPreset === 'CLUB_ADMIN' || rollenPreset === 'TEAM_ADMIN'
-      ? 'TEAM_ADMIN'
-      : rollenPreset === 'STAFF'
-        ? 'STAFF'
-        : 'MEMBER';
-  const isReadOnly = aktivesTeam.status === 'ARCHIVED';
-
-  const userGroups = useMemo<string[]>(() => {
-    if (gruppenPreset === 'ALL') return ['Offense', 'Defense', 'Special Teams'];
-    if (gruppenPreset === 'NONE') return [];
-    return [gruppenPreset];
-  }, [gruppenPreset]);
-
   const kontextRef = useRef({
-    team: aktivesTeam,
-    clubRolle,
-    effektiveTeamRolle,
-    userGroups,
+    istUserScope,
+    space: aktiverSpace,
+    workspaceId,
+    effectiveRole,
+    userTags,
     isReadOnly,
     zeroStorageModus,
   });
   kontextRef.current = {
-    team: aktivesTeam,
-    clubRolle,
-    effektiveTeamRolle,
-    userGroups,
+    istUserScope,
+    space: aktiverSpace,
+    workspaceId,
+    effectiveRole,
+    userTags,
     isReadOnly,
     zeroStorageModus,
   };
@@ -222,7 +352,7 @@ export function PreviewApp() {
         return new Response(null, { status: 200 });
       }
 
-      const publicPrefix = '/api/v2/public/plugins/video-analysis/share/';
+      const publicPrefix = '/api/v3/public/plugins/video/share/';
       if (!urlStr.startsWith(publicPrefix)) {
         return originalFetch(input, init);
       }
@@ -280,25 +410,31 @@ export function PreviewApp() {
   const apiFetch: ApiFetchFn = useCallback(
     async (subPfad, init) => {
       const {
-        team,
-        clubRolle: curClubRolle,
-        effektiveTeamRolle: curRolle,
-        userGroups: curGroups,
+        istUserScope: curUserScope,
+        space: curSpace,
+        workspaceId: curWsId,
+        effectiveRole: curRolle,
+        userTags: curTags,
         isReadOnly: curRo,
         zeroStorageModus: curZeroStorage,
       } = kontextRef.current;
       const method = (init?.method ?? 'GET').toUpperCase();
-      const pfad = (subPfad.startsWith('/') ? subPfad : `/${subPfad}`).split('?')[0];
+      const [pfadRaw, queryStr = ''] = (subPfad.startsWith('/') ? subPfad : `/${subPfad}`).split('?');
+      const pfad = pfadRaw;
+      const queryParams = new URLSearchParams(queryStr);
       const body = init?.body ? JSON.parse(String(init.body)) : {};
-      const istClubAdmin = curClubRolle === 'CLUB_ADMIN';
-      const istStaff = istStaffOderAdminRolle(curRolle);
-      const schema = speicher.schemaByTeam[team.id] ?? erstelleStandardTeamSchema(team.id);
+      const istAdmin = curUserScope || curRolle === 'SPACE_ADMIN';
+      const istStaff = curUserScope || istStaffOderAdminRolle(curRolle);
+      const schema = speicher.schemaByScope[curWsId] ?? erstelleStandardTeamSchema(curWsId);
       const sharingKonfig = bereinigeAnmerkungsKonfig(schema.annotationSharing);
+      const ownerScopeStr = curUserScope
+        ? (`user:${DEMO_USER.uuid}` as const)
+        : (`space:${curSpace!.id}` as const);
       const previewStorageStatus = curZeroStorage
         ? {
             mode: 'ZERO_STORAGE_DEMO' as const,
             canUpload: false,
-            ownerScope: `club:${DEMO_CLUB.id}` as const,
+            ownerScope: ownerScopeStr,
             quotaBytes: 0,
             usedBytes: 0,
             istByoNode: false,
@@ -307,9 +443,9 @@ export function PreviewApp() {
         : {
             mode: 'ACTIVE' as const,
             canUpload: true,
-            ownerScope: `club:${DEMO_CLUB.id}` as const,
-            quotaBytes: DEMO_CLUB.speicher.quotaBytes,
-            usedBytes: DEMO_CLUB.speicher.usedBytes,
+            ownerScope: ownerScopeStr,
+            quotaBytes: curSpace?.storageQuotaBytes ?? DEMO_USER.speicher?.quotaBytes ?? null,
+            usedBytes: curSpace?.storageUsedBytes ?? DEMO_USER.speicher?.usedBytes ?? 0,
             istByoNode: false,
           };
 
@@ -319,14 +455,63 @@ export function PreviewApp() {
           headers: { 'Content-Type': 'application/json' },
         });
 
-      // Prefs & Storage-Status
+      // Storage Status, Multi-Pool & Locations
       if (method === 'GET' && pfad === '/storage/status') {
         return jsonRes({
-          activeScope: { type: 'team', id: team.id },
+          activeScope: curUserScope ? { type: 'user' } : { type: 'space', spaceId: curSpace!.id },
           storageStatus: previewStorageStatus,
           isZeroStorageDemo: curZeroStorage,
         });
       }
+      if (method === 'GET' && (pfad === '/_storage/pools' || pfad === '/storage/pools')) {
+        return jsonRes({ pools: curZeroStorage ? [] : DEMO_POOLS });
+      }
+      if (method === 'POST' && pfad === '/_storage/locations') {
+        return jsonRes({ locations: [] });
+      }
+      const locMatch = pfad.match(/^\/reels\/([^/]+)\/storage\/locations$/);
+      if (method === 'GET' && locMatch) {
+        const reelId = decodeURIComponent(locMatch[1]);
+        const target = speicher.reels.find((r) => r.id === reelId);
+        return jsonRes({
+          storageNodeId: target?.storageNodeId ?? 'pool-hot-nvme',
+          locations: [],
+        });
+      }
+
+      // Level-2 Cross-Scope Copy ist auch bei ARCHIVED/LOCKED erlaubt!
+      const copyScopeMatch = pfad.match(/^\/reels\/([^/]+)\/storage\/copy-to-scope$/);
+      if (method === 'POST' && copyScopeMatch) {
+        if (curRolle === 'GUEST') {
+          return jsonRes({ fehler: 'Gäste haben nur Leserechte.', code: 'GUEST_READ_ONLY' }, 403);
+        }
+        const reelId = decodeURIComponent(copyScopeMatch[1]);
+        const quelle = speicher.reels.find((r) => r.id === reelId);
+        if (!quelle) return jsonRes({ fehler: 'Nicht gefunden.' }, 404);
+        const zielTyp = body.targetScope?.type ?? body.targetScope?.kind;
+        const targetWs = zielTyp === 'user' ? `user:${DEMO_USER.uuid}` : String(body.targetScope?.spaceId ?? '');
+        const newReelId = `reel-copy-${Date.now()}`;
+        const kopie: VideoReelEintrag = {
+          ...quelle,
+          id: newReelId,
+          accessId: `acc-${Date.now()}`,
+          teamId: targetWs,
+          title: body.targetTitle || `${quelle.title} (Kopie)`,
+          storageNodeId: body.targetNodeId || 'pool-hot-nvme',
+          eventUri: null,
+          updatedAt: new Date().toISOString(),
+        };
+        speicher.reels = [kopie, ...speicher.reels];
+        return jsonRes(
+          {
+            ok: true,
+            newReelId,
+            copyResult: { copied: [], failed: [], bytesCopied: quelle.totalSizeBytes ?? 0 },
+          },
+          201
+        );
+      }
+
       if (method === 'GET' && pfad === '/shares/incoming') return jsonRes({ shares: [] });
       if (method === 'GET' && pfad === '/prefs') return jsonRes({ prefs: speicher.prefs });
       if (method === 'PUT' && pfad === '/prefs') {
@@ -334,24 +519,31 @@ export function PreviewApp() {
         return jsonRes({ prefs: speicher.prefs });
       }
 
-      // Club-Routen (#10)
-      if (method === 'GET' && pfad === '/club/teams') {
-        return jsonRes({ teams: CLUB_TEAM_INFOS });
+      // Space-Mediathek
+      if (method === 'GET' && pfad === '/space/spaces') {
+        const infos: ClubTeamInfo[] = DEMO_SPACES.map((s) => ({
+          clubId: s.rootSpaceId,
+          teamId: s.id,
+          teamName: s.name,
+          teamSlug: s.slug,
+          teamStatus: s.status,
+          lastSeenAt: new Date().toISOString(),
+        }));
+        return jsonRes({ teams: infos });
       }
-      if (method === 'GET' && pfad === '/club/reels') {
-        if (!istClubAdmin) return jsonRes({ fehler: 'Nur für Vereins-Admins.' }, 403);
-        const ownerReels = speicher.reels.filter((r) => (r.accessMode ?? 'OWNER') === 'OWNER');
-        const clubReels: ClubReelUebersicht[] = ownerReels.map((r) => ({
+      if (method === 'GET' && pfad === '/space/reels') {
+        if (!istAdmin) return jsonRes({ fehler: 'Nur für Space-Admins.' }, 403);
+        const clubReels: ClubReelUebersicht[] = speicher.reels.map((r) => ({
           reelId: r.id,
-          ownerClubId: DEMO_CLUB.id,
+          ownerClubId: r.clubId ?? curSpace?.rootSpaceId ?? '',
           ownerTeamId: r.teamId,
-          ownerTeamName: DEMO_TEAMS.find((t) => t.id === r.teamId)?.name ?? r.teamId,
+          ownerTeamName: DEMO_SPACES.find((s) => s.id === r.teamId)?.name ?? r.teamId,
           season: r.saison,
           title: r.title,
           category: r.category,
           eventDate: r.eventDate,
           visibility: r.visibility,
-          shareScope: r.shareScope ?? 'TEAM_ONLY',
+          shareScope: r.shareScope ?? 'SPACE_MEMBERS',
           clubWideAccessMode: r.clubWideAccessMode ?? 'READ_ONLY',
           sharedTeams: r.sharedTeams ?? [],
           refCount: r.refCount ?? 1,
@@ -362,132 +554,117 @@ export function PreviewApp() {
           createdAt: r.createdAt,
           updatedAt: r.updatedAt,
         }));
-        return jsonRes({ reels: clubReels, teams: CLUB_TEAM_INFOS, speicher: DEMO_CLUB.speicher });
+        return jsonRes({ reels: clubReels, teams: [], speicher: curSpace?.speicher ?? null });
       }
 
-      const clubShareMatch = pfad.match(/^\/club\/reels\/([^/]+)\/sharing$/);
-      if (method === 'PATCH' && clubShareMatch) {
-        if (!istClubAdmin) return jsonRes({ fehler: 'Nur für Vereins-Admins.' }, 403);
-        const reelId = decodeURIComponent(clubShareMatch[1]);
+      // Lifecycle & Guest Write-Guards
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+        if (!curUserScope && curSpace?.status === 'LOCKED') {
+          return jsonRes(
+            { fehler: 'Space ist gesperrt (Wartung/Sync).', code: 'SPACE_LOCKED' },
+            423
+          );
+        }
+        if (!curUserScope && curSpace?.status === 'ARCHIVED') {
+          return jsonRes(
+            { fehler: 'Space ist archiviert (Nur-Lese-Modus).', code: 'SPACE_ARCHIVED' },
+            409
+          );
+        }
+        if (!curUserScope && curRolle === 'GUEST') {
+          return jsonRes(
+            { fehler: 'Gäste haben ausschließlich Leserechte.', code: 'GUEST_READ_ONLY' },
+            403
+          );
+        }
+      }
+
+      // Level-1 Pool-Migration
+      const migrateMatch = pfad.match(/^\/reels\/([^/]+)\/storage\/migrate$/);
+      if (method === 'POST' && migrateMatch) {
+        const reelId = decodeURIComponent(migrateMatch[1]);
         const target = speicher.reels.find((r) => r.id === reelId);
         if (!target) return jsonRes({ fehler: 'Nicht gefunden.' }, 404);
-        target.shareScope = (body.shareScope as ReelShareScope) ?? target.shareScope ?? 'TEAM_ONLY';
-        target.clubWideAccessMode = (body.clubWideAccessMode as Exclude<ReelAccessMode, 'OWNER'>) ?? 'READ_ONLY';
-        target.sharedTeams = Array.isArray(body.sharedTeams ?? body.teamShares)
-          ? (body.sharedTeams ?? body.teamShares).map((s: TeamReelFreigabeEintrag) => ({
-              teamId: s.teamId,
-              teamName: DEMO_TEAMS.find((t) => t.id === s.teamId)?.name ?? s.teamId,
-              accessMode: s.accessMode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY',
-              allowedFields: s.allowedFields ?? null,
-            }))
-          : [];
-        target.refCount = 1 + (target.sharedTeams?.length ?? 0);
-        target.updatedAt = new Date().toISOString();
-        return jsonRes({ ok: true, refCount: target.refCount });
-      }
-
-      const clubDelMatch = pfad.match(/^\/club\/reels\/([^/]+)$/);
-      if (method === 'DELETE' && clubDelMatch) {
-        if (!istClubAdmin) return jsonRes({ fehler: 'Nur für Vereins-Admins.' }, 403);
-        const reelId = decodeURIComponent(clubDelMatch[1]);
-        speicher.reels = speicher.reels.filter((r) => r.id !== reelId);
-        speicher.plays = speicher.plays.filter((p) => p.reelId !== reelId);
-        return jsonRes({ ok: true });
-      }
-
-      // Archiv-Schreibschutz (HTTP 409)
-      if (curRo && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-        return jsonRes(
-          {
-            fehler: 'Dieses Team ist archiviert (Nur-Lese-Modus). Änderungen sind gesperrt.',
-            code: 'TEAM_ARCHIVED_READ_ONLY',
-          },
-          409
-        );
+        target.storageNodeId = String(body.targetNodeId || 'pool-archive-s3');
+        return jsonRes({
+          ok: true,
+          storageNodeId: target.storageNodeId,
+          result: { migrated: [], failed: [], bytesMigrated: target.totalSizeBytes ?? 0 },
+        });
       }
 
       // Storage Presigned Upload-URL
       if (method === 'POST' && (pfad === '/storage/presign-upload' || pfad === '/storage/upload-url')) {
         const objectPath = String(body.objectPath ?? `reels/${Date.now()}-${body.fileName ?? 'clip.mp4'}`);
-        const key = `clubs/${DEMO_CLUB.id}/teams/${team.id}/video/${objectPath}`;
+        const key = `${curUserScope ? `users/${DEMO_USER.uuid}` : `spaces/${curSpace!.id}`}/video/${objectPath}`;
         return jsonRes({
           url: `https://preview-storage.invalid/${objectPath}`,
           uploadUrl: `https://preview-storage.invalid/${objectPath}`,
           key,
           s3Key: key,
           objectPath,
+          nodeId: body.targetNodeId ?? 'pool-hot-nvme',
           expiresIn: 900,
         });
       }
 
-      // Plugin-Saisons
+      // Saisons
       if (method === 'GET' && pfad === '/seasons') {
-        const list = speicher.seasonsByTeam[team.id] ?? [];
+        const list = speicher.seasonsByScope[curWsId] ?? [];
         const active = list.find((s) => s.isActive)?.name ?? list[0]?.name ?? '2026';
         return jsonRes({ seasons: list, activeSeason: active });
       }
       if (method === 'POST' && pfad === '/seasons') {
         if (!istStaff) return jsonRes({ fehler: 'Nur Staff/Admins.' }, 403);
         const name = String(body.name ?? '').trim();
-        const list = speicher.seasonsByTeam[team.id] ?? [];
+        const list = speicher.seasonsByScope[curWsId] ?? [];
         const setActive = body.setActive !== false;
         if (setActive) list.forEach((s) => (s.isActive = false));
         const neu: PluginSaisonEintrag = {
           id: `ssn-${Date.now()}`,
-          clubId: DEMO_CLUB.id,
-          teamId: team.id,
+          clubId: curSpace?.rootSpaceId ?? '',
+          teamId: curWsId,
           name,
           isActive: setActive,
           sortOrder: 100,
           createdAt: new Date().toISOString(),
         };
-        speicher.seasonsByTeam[team.id] = [neu, ...list.filter((s) => s.name !== name)];
+        speicher.seasonsByScope[curWsId] = [neu, ...list.filter((s) => s.name !== name)];
         return jsonRes({ season: neu }, 201);
       }
-      const seasonPatchMatch = pfad.match(/^\/seasons\/([^/]+)$/);
-      if (method === 'PATCH' && seasonPatchMatch) {
-        const id = decodeURIComponent(seasonPatchMatch[1]);
-        const list = speicher.seasonsByTeam[team.id] ?? [];
-        list.forEach((s) => (s.isActive = s.id === id));
-        return jsonRes({ ok: true });
-      }
 
-      // Reels auflisten (inkl. Club-Wide, Selected Teams & Zero-Storage-Demo)
+      // Reels auflisten (inkl. eventUri-Filter & Zero-Storage-Demo)
       if (method === 'GET' && pfad === '/reels') {
+        const eventUriFilter = queryParams.get('eventUri');
         const sichtbar: VideoReelEintrag[] = [];
         for (const r of speicher.reels) {
-          const isOwnerTeam = r.teamId === team.id;
-          const explicitShare = (r.sharedTeams ?? []).find((s) => s.teamId === team.id);
-          const isClubWide = !isOwnerTeam && r.shareScope === 'CLUB_WIDE';
-          if (!isOwnerTeam && !explicitShare && !isClubWide) continue;
-          if (r.shareScope === 'PRIVATE_ADMIN' && !istClubAdmin) continue;
-
-          const accessMode: ReelAccessMode = isOwnerTeam
-            ? 'OWNER'
-            : explicitShare
-              ? explicitShare.accessMode
-              : r.clubWideAccessMode ?? 'READ_ONLY';
+          if (r.teamId !== curWsId) continue;
+          if (eventUriFilter && r.eventUri !== eventUriFilter) continue;
+          if (r.shareScope === 'PRIVATE_ADMIN' && !istAdmin) continue;
           if (
             !istStaff &&
-            !istClubAdmin &&
-            !istAnmerkungFuerBenutzerSichtbar(r.visibility, curRolle, curGroups, sharingKonfig.enabled)
+            !istAdmin &&
+            !istAnmerkungFuerBenutzerSichtbar(
+              r.visibility,
+              curRolle,
+              curTags,
+              sharingKonfig.enabled,
+              r.createdBy,
+              DEMO_USER.uuid
+            )
           ) {
             continue;
           }
-
           sichtbar.push({
             ...r,
-            accessMode,
-            sharedFromTeamId: isOwnerTeam ? null : r.teamId,
-            sharedFromTeamName: isOwnerTeam
-              ? null
-              : DEMO_TEAMS.find((t) => t.id === r.teamId)?.name ?? r.teamId,
-            canEdit: !curRo && (istClubAdmin || (istStaff && accessMode !== 'READ_ONLY')),
-            canManageSharing: !curRo && (istClubAdmin || (isOwnerTeam && istStaff)),
+            accessMode: 'OWNER',
+            canEdit: !curRo && (istAdmin || istStaff),
+            canManageSharing: !curRo && (istAdmin || istStaff),
+            canDelete: !curRo && (istAdmin || r.createdBy === DEMO_USER.uuid),
           });
         }
-        if (curZeroStorage && sichtbar.length === 0) {
-          sichtbar.push(erstelleDemoReelUebersicht(team.id, `club:${DEMO_CLUB.id}`));
+        if (curZeroStorage && !eventUriFilter && sichtbar.length === 0) {
+          sichtbar.push(erstelleDemoReelUebersicht(curWsId, ownerScopeStr));
         }
         return jsonRes({
           reels: sichtbar,
@@ -498,43 +675,36 @@ export function PreviewApp() {
 
       // Reel erstellen
       if (method === 'POST' && pfad === '/reels') {
-        if (!istStaff && !istClubAdmin) return jsonRes({ fehler: 'Nur Staff/Admins.' }, 403);
+        if (!istStaff && !istAdmin) return jsonRes({ fehler: 'Nur Staff/Admins.' }, 403);
         const reelId = `reel-${Date.now()}`;
         const b = body.bundle;
         const title = b?.reel?.title ?? body.title ?? 'Neues Reel';
         const playsInput = b?.plays ?? body.plays ?? [];
         const eventDate = b?.reel?.event_date ?? body.eventDate ?? '2026-11-14';
         const season = body.season ?? eventDate.slice(0, 4);
-        const shareScope: ReelShareScope = body.shareScope ?? 'TEAM_ONLY';
-        const totalSizeBytes = playsInput.reduce((sum: number, p: any) => {
-          return (
-            sum +
-            Object.values<any>(p.sources ?? {}).reduce(
-              (sSum, src) => sSum + Number(src?.fileSizeBytes ?? 0),
-              0
-            )
-          );
-        }, 0);
-
         const neuReel: VideoReelEintrag = {
           id: reelId,
           accessId: `acc-${Date.now()}`,
-          teamId: team.id,
-          clubId: DEMO_CLUB.id,
+          teamId: curWsId,
+          clubId: curSpace?.rootSpaceId ?? '',
           saison: season,
           title,
           category: b?.reel?.category ?? body.category ?? 'GAME',
           eventDate,
+          eventUri: body.eventUri ?? null,
+          storageNodeId: body.storageNodeId ?? 'pool-hot-nvme',
           visibility: normalisiereSichtbarkeit(b?.reel?.visibility ?? body.visibility ?? 'STAFF_ONLY'),
           angles: b?.angles ?? body.angles ?? ['SIDELINE'],
           playCount: playsInput.length,
-          shareScope,
-          clubWideAccessMode: body.clubWideAccessMode ?? 'READ_ONLY',
+          shareScope: (body.shareScope as ReelShareScope) ?? 'SPACE_MEMBERS',
+          allowedTags: Array.isArray(body.allowedTags) ? body.allowedTags : [],
+          clubWideAccessMode: 'READ_ONLY',
           accessMode: 'OWNER',
           canEdit: true,
           canManageSharing: true,
+          canDelete: true,
           refCount: 1,
-          totalSizeBytes,
+          totalSizeBytes: 0,
           sharedTeams: [],
           createdBy: DEMO_USER.uuid,
           createdAt: new Date().toISOString(),
@@ -570,63 +740,53 @@ export function PreviewApp() {
         return jsonRes({ reelId, accessId: neuReel.accessId }, 201);
       }
 
-      // Reel Freigabe (#10)
-      const shareMatch = pfad.match(/^\/reels\/([^/]+)\/sharing$/);
+      // Reel Freigabe-Basis
+      const shareMatch = pfad.match(/^\/(?:space\/)?reels\/([^/]+)\/sharing$/);
       if (method === 'PATCH' && shareMatch) {
         const reelId = decodeURIComponent(shareMatch[1]);
         const target = speicher.reels.find((r) => r.id === reelId);
         if (!target) return jsonRes({ fehler: 'Nicht gefunden.' }, 404);
-        target.shareScope = (body.shareScope as ReelShareScope) ?? target.shareScope ?? 'TEAM_ONLY';
-        target.clubWideAccessMode = (body.clubWideAccessMode as Exclude<ReelAccessMode, 'OWNER'>) ?? 'READ_ONLY';
-        target.sharedTeams = Array.isArray(body.sharedTeams ?? body.teamShares)
-          ? (body.sharedTeams ?? body.teamShares).map((s: TeamReelFreigabeEintrag) => ({
-              teamId: s.teamId,
-              teamName: DEMO_TEAMS.find((t) => t.id === s.teamId)?.name ?? s.teamId,
-              accessMode: s.accessMode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY',
-              allowedFields: s.allowedFields ?? null,
-            }))
-          : [];
-        target.refCount = 1 + (target.sharedTeams?.length ?? 0);
+        target.shareScope = (body.shareScope as ReelShareScope) ?? target.shareScope ?? 'SPACE_MEMBERS';
+        if (Array.isArray(body.allowedTags)) target.allowedTags = body.allowedTags;
         target.updatedAt = new Date().toISOString();
-        return jsonRes({ ok: true, refCount: target.refCount });
+        return jsonRes({ ok: true, refCount: target.refCount ?? 1 });
       }
 
-      // Bulk Hudl CSV Breakdown Import (#9)
-      const csvImportMatch = pfad.match(/^\/reels\/([^/]+)\/breakdown-import$/);
-      if (method === 'POST' && csvImportMatch) {
-        const reelId = decodeURIComponent(csvImportMatch[1]);
-        const patches: Array<{ playId?: string; playNumber: number; breakdown: PlayBreakdownDaten }> =
-          Array.isArray(body.playPatches) ? body.playPatches : [];
-        const newFields = Array.isArray(body.newCustomFields) ? body.newCustomFields : [];
-        let updatedPlays = 0;
-
-        for (const patch of patches) {
-          const zielPlay = speicher.plays.find(
-            (p) =>
-              p.reelId === reelId &&
-              (patch.playId ? p.id === patch.playId : p.playNumber === patch.playNumber)
-          );
-          if (zielPlay) {
-            zielPlay.breakdown = { ...zielPlay.breakdown, ...(patch.breakdown ?? {}) };
-            updatedPlays += 1;
-          }
+      // Direkte Video-Shares (Hybrid)
+      const directSharesMatch = pfad.match(/^\/reels\/([^/]+)\/shares$/);
+      if (directSharesMatch) {
+        const reelId = decodeURIComponent(directSharesMatch[1]);
+        if (method === 'GET') {
+          return jsonRes({ shares: speicher.videoShares.filter((s) => s.reelId === reelId) });
         }
-        if (newFields.length > 0) {
-          const existingKeys = new Set(schema.fields.map((f) => f.key));
-          const merged = [...schema.fields];
-          for (const nf of newFields) {
-            if (nf.key && !existingKeys.has(nf.key)) {
-              merged.push({ ...nf, custom: true, aktiv: true });
-              existingKeys.add(nf.key);
-            }
-          }
-          speicher.schemaByTeam[team.id] = {
-            ...schema,
-            fields: merged,
+        if (method === 'POST') {
+          const neu: VideoShareEintrag = {
+            id: `vsh-${Date.now()}`,
+            reelId,
+            targetScope: body.targetScope,
+            targetLabel: body.targetLabel ?? null,
+            permissions: Array.isArray(body.permissions) ? body.permissions : ['video:view'],
+            allowedFields: Array.isArray(body.allowedFields) ? body.allowedFields : null,
+            expiresAt: body.expiresAt ?? null,
+            coreGrantId: `grant-${Date.now()}`,
+            grantedByUserId: DEMO_USER.uuid,
+            createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           };
+          speicher.videoShares = [
+            neu,
+            ...speicher.videoShares.filter(
+              (s) => !(s.reelId === reelId && s.targetScope === neu.targetScope)
+            ),
+          ];
+          return jsonRes({ share: neu }, 201);
         }
-        return jsonRes({ ok: true, updatedPlays, addedFields: newFields.length });
+      }
+      const directShareItemMatch = pfad.match(/^\/reels\/([^/]+)\/shares\/([^/]+)$/);
+      if (directShareItemMatch && method === 'DELETE') {
+        const shareId = decodeURIComponent(directShareItemMatch[2]);
+        speicher.videoShares = speicher.videoShares.filter((s) => s.id !== shareId);
+        return jsonRes({ ok: true });
       }
 
       // Public Share Links
@@ -665,211 +825,47 @@ export function PreviewApp() {
         }
       }
 
-      // Direkte Video-Shares (#13)
-      const directSharesMatch = pfad.match(/^\/reels\/([^/]+)\/shares$/);
-      if (directSharesMatch) {
-        const reelId = decodeURIComponent(directSharesMatch[1]);
-        if (method === 'GET') {
-          return jsonRes({ shares: speicher.videoShares.filter((s) => s.reelId === reelId) });
-        }
-        if (method === 'POST') {
-          const neu: VideoShareEintrag = {
-            id: `vsh-${Date.now()}`,
-            reelId,
-            targetScope: body.targetScope,
-            targetLabel: body.targetLabel ?? null,
-            permissions: Array.isArray(body.permissions) ? body.permissions : ['video:view'],
-            allowedFields: Array.isArray(body.allowedFields) ? body.allowedFields : null,
-            grantedByUserId: DEMO_USER.uuid,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          };
-          speicher.videoShares = [
-            neu,
-            ...speicher.videoShares.filter(
-              (s) => !(s.reelId === reelId && s.targetScope === neu.targetScope)
-            ),
-          ];
-          return jsonRes({ share: neu }, 201);
-        }
-      }
-      const directShareItemMatch = pfad.match(/^\/reels\/([^/]+)\/shares\/([^/]+)$/);
-      if (directShareItemMatch && method === 'DELETE') {
-        const shareId = decodeURIComponent(directShareItemMatch[2]);
-        speicher.videoShares = speicher.videoShares.filter((s) => s.id !== shareId);
-        return jsonRes({ ok: true });
-      }
-
-      const revokeMatch = pfad.match(/^\/share-links\/([^/]+)$/);
-      if (revokeMatch && method === 'DELETE') {
-        const linkId = decodeURIComponent(revokeMatch[1]);
-        speicher.shareLinks = speicher.shareLinks.map((l) =>
-          l.id === linkId ? { ...l, revokedAt: new Date().toISOString() } : l
-        );
-        return jsonRes({ ok: true });
-      }
-
-      // Angles (#7)
-      const addAngleMatch = pfad.match(/^\/reels\/([^/]+)\/angles$/);
-      if (addAngleMatch && method === 'POST') {
-        const reelId = decodeURIComponent(addAngleMatch[1]);
-        const reel = speicher.reels.find((r) => r.id === reelId);
-        if (!reel) return jsonRes({ fehler: 'Nicht gefunden.' }, 404);
-        const angleCode = String(body.angleCode ?? 'ENDZONE').toUpperCase();
-        if (!reel.angles.includes(angleCode)) reel.angles = [...reel.angles, angleCode];
-        if (body.mode === 'FULL_TAPE' && body.tape) {
-          let p0 = speicher.plays.find((p) => p.reelId === reelId);
-          if (!p0) {
-            p0 = {
-              id: `play-${Date.now()}`,
-              reelId,
-              playNumber: 1,
-              sortOrder: 1,
-              breakdown: { odk: 'O', play_number: 1 },
-              sources: {},
-            };
-            speicher.plays.push(p0);
-            reel.playCount += 1;
-          }
-          p0.sources[angleCode] = {
-            id: `ang-${Date.now()}`,
-            angleCode,
-            sourceMode: 'TIME_SLICE',
-            s3Key: body.tape.s3Key ?? '',
-            fileName: body.tape.fileName ?? 'tape.mp4',
-            fileSizeBytes: body.tape.fileSizeBytes ?? 0,
-            startMs: body.tape.startMs ?? 0,
-            endMs: body.tape.endMs ?? 25000,
-            offsetMs: body.tape.offsetMs ?? null,
-          };
-          return jsonRes({ ok: true, angleCode, mode: 'FULL_TAPE', assignedCount: 1 }, 201);
-        }
-        const assignments = Array.isArray(body.assignments) ? body.assignments : [];
-        let assignedCount = 0;
-        for (const item of assignments) {
-          let targetPlay = item.playId
-            ? speicher.plays.find((p) => p.id === item.playId && p.reelId === reelId)
-            : undefined;
-          if (!targetPlay && item.createNewPlay !== false) {
-            const nextNr =
-              speicher.plays
-                .filter((p) => p.reelId === reelId)
-                .reduce((m, p) => Math.max(m, p.playNumber), 0) + 1;
-            targetPlay = {
-              id: `play-${Date.now()}-${assignedCount}`,
-              reelId,
-              playNumber: nextNr,
-              sortOrder: nextNr,
-              breakdown: { odk: 'O', play_number: nextNr },
-              sources: {},
-            };
-            speicher.plays.push(targetPlay);
-            reel.playCount += 1;
-          }
-          if (targetPlay) {
-            targetPlay.sources[angleCode] = {
-              id: `ang-${Date.now()}-${assignedCount}`,
-              angleCode,
-              sourceMode: 'CLIP_FILE',
-              s3Key: item.s3Key ?? '',
-              fileName: item.fileName ?? 'clip.mp4',
-              fileSizeBytes: item.fileSizeBytes ?? 0,
-              startMs: item.startMs ?? 0,
-              endMs: item.endMs ?? 12000,
-              offsetMs: item.offsetMs ?? null,
-            };
-            assignedCount += 1;
-          }
-        }
-        return jsonRes({ ok: true, angleCode, mode: 'CLIPS', assignedCount }, 201);
-      }
-
-      // Play anlegen
-      const addPlayMatch = pfad.match(/^\/reels\/([^/]+)\/plays$/);
-      if (addPlayMatch && method === 'POST') {
-        const reelId = decodeURIComponent(addPlayMatch[1]);
-        const id = `play-${Date.now()}`;
-        const reel = speicher.reels.find((r) => r.id === reelId);
-        const nr =
-          body.playNumber ??
-          speicher.plays
-            .filter((p) => p.reelId === reelId)
-            .reduce((m, p) => Math.max(m, p.playNumber), 0) + 1;
-        speicher.plays.push({
-          id,
-          reelId,
-          playNumber: nr,
-          sortOrder: nr,
-          breakdown: body.breakdown ?? { odk: 'O', play_number: nr },
-          sources: Object.fromEntries(
-            Object.entries(body.sources ?? {}).map(([ang, s]: [string, any]) => [
-              ang,
-              {
-                id: `ang-${Date.now()}-${ang}`,
-                angleCode: ang,
-                sourceMode: s.sourceMode ?? 'CLIP_FILE',
-                s3Key: s.s3Key ?? '',
-                fileName: s.fileName ?? 'clip.mp4',
-                fileSizeBytes: s.fileSizeBytes ?? 0,
-                startMs: s.startMs ?? 0,
-                endMs: s.endMs ?? 12000,
-                offsetMs: s.offsetMs ?? null,
-              },
-            ])
-          ),
-        });
-        if (reel) reel.playCount = speicher.plays.filter((p) => p.reelId === reelId).length;
-        return jsonRes({ id }, 201);
-      }
-
       // Reel Details / Update / Delete
-      const reelMatch = pfad.match(/^\/reels\/([^/]+)$/);
+      const reelMatch = pfad.match(/^\/(?:space\/)?reels\/([^/]+)$/);
       if (reelMatch) {
         const reelId = decodeURIComponent(reelMatch[1]);
         if (method === 'GET') {
           if (istDemoReelId(reelId)) {
-            return jsonRes(erstelleDemoReelDetail(team.id, `club:${DEMO_CLUB.id}`));
+            return jsonRes(erstelleDemoReelDetail(curWsId, ownerScopeStr));
           }
           const reel = speicher.reels.find((r) => r.id === reelId);
           if (!reel) return jsonRes({ fehler: 'Nicht gefunden.' }, 404);
-          const isOwnerTeam = reel.teamId === team.id;
-          const explicitShare = (reel.sharedTeams ?? []).find((s) => s.teamId === team.id);
-          const accessMode: ReelAccessMode = isOwnerTeam
-            ? 'OWNER'
-            : explicitShare
-              ? explicitShare.accessMode
-              : reel.clubWideAccessMode ?? 'READ_ONLY';
-          const effektiveRolleFilter = accessMode === 'READ_ONLY' ? 'MEMBER' : curRolle;
           const filteredTel = speicher.telestrations
             .filter((t) => t.reelId === reelId)
             .map((t) => ({
               ...t,
               elements: filtereTelestrationElementeFuerBenutzer(
                 t.elements,
-                effektiveRolleFilter,
-                curGroups,
-                sharingKonfig.enabled
+                curRolle,
+                curTags,
+                sharingKonfig.enabled,
+                DEMO_USER.uuid
               ),
             }))
-            .filter((t) => (accessMode !== 'READ_ONLY' && istStaff) || t.elements.length > 0);
+            .filter((t) => istStaff || t.elements.length > 0);
           const filteredNotizen = speicher.notizen.filter(
             (n) =>
               n.reelId === reelId &&
-              ((accessMode !== 'READ_ONLY' && istStaff) ||
-                (n.status === 'PUBLISHED' &&
-                  istAnmerkungFuerBenutzerSichtbar(
-                    n.visibility,
-                    effektiveRolleFilter,
-                    curGroups,
-                    sharingKonfig.enabled
-                  )))
+              istAnmerkungFuerBenutzerSichtbar(
+                n.visibility,
+                curRolle,
+                curTags,
+                sharingKonfig.enabled,
+                n.authorUuid,
+                DEMO_USER.uuid
+              )
           );
           return jsonRes({
             reel: {
               ...reel,
-              accessMode,
-              canEdit: !curRo && (istClubAdmin || (istStaff && accessMode !== 'READ_ONLY')),
-              canManageSharing: !curRo && (istClubAdmin || (isOwnerTeam && istStaff)),
+              accessMode: 'OWNER',
+              canEdit: !curRo && (istAdmin || istStaff),
+              canManageSharing: !curRo && (istAdmin || istStaff),
             },
             plays: speicher.plays.filter((p) => p.reelId === reelId),
             telestrations: filteredTel,
@@ -885,6 +881,7 @@ export function PreviewApp() {
                   ...(body.category ? { category: body.category } : {}),
                   ...(body.eventDate ? { eventDate: String(body.eventDate) } : {}),
                   ...(body.season ? { saison: String(body.season) } : {}),
+                  ...(body.eventUri !== undefined ? { eventUri: body.eventUri } : {}),
                   ...(body.visibility ? { visibility: normalisiereSichtbarkeit(body.visibility) } : {}),
                   updatedAt: new Date().toISOString(),
                 }
@@ -896,51 +893,6 @@ export function PreviewApp() {
           speicher.reels = speicher.reels.filter((r) => r.id !== reelId);
           speicher.plays = speicher.plays.filter((p) => p.reelId !== reelId);
           return jsonRes({ ok: true, refCount: 0 });
-        }
-      }
-
-      // Plays PATCH / DELETE
-      const playMatch = pfad.match(/^\/plays\/([^/]+)$/);
-      if (playMatch) {
-        const playId = decodeURIComponent(playMatch[1]);
-        if (method === 'PATCH') {
-          speicher.plays = speicher.plays.map((p) => {
-            if (p.id !== playId) return p;
-            const nextSources = { ...p.sources };
-            if (body.angleOffsets) {
-              for (const [ang, cfg] of Object.entries<any>(body.angleOffsets)) {
-                if (nextSources[ang]) {
-                  nextSources[ang] = {
-                    ...nextSources[ang],
-                    ...(cfg.offsetMs !== undefined ? { offsetMs: cfg.offsetMs } : {}),
-                    ...(cfg.startMs !== undefined ? { startMs: cfg.startMs } : {}),
-                    ...(cfg.endMs !== undefined ? { endMs: cfg.endMs } : {}),
-                  };
-                }
-              }
-            }
-            if (body.upsertSources) {
-              for (const [ang, src] of Object.entries<any>(body.upsertSources)) {
-                nextSources[ang] = {
-                  id: nextSources[ang]?.id ?? `ang-${Date.now()}-${ang}`,
-                  angleCode: ang,
-                  sourceMode: src.sourceMode ?? 'TIME_SLICE',
-                  s3Key: src.s3Key ?? '',
-                  fileName: src.fileName ?? 'clip.mp4',
-                  fileSizeBytes: src.fileSizeBytes ?? 0,
-                  startMs: src.startMs ?? 0,
-                  endMs: src.endMs ?? 12000,
-                  offsetMs: src.offsetMs ?? null,
-                };
-              }
-            }
-            return { ...p, breakdown: body.breakdown ?? p.breakdown, sources: nextSources };
-          });
-          return jsonRes({ ok: true });
-        }
-        if (method === 'DELETE') {
-          speicher.plays = speicher.plays.filter((p) => p.id !== playId);
-          return jsonRes({ ok: true });
         }
       }
 
@@ -992,63 +944,50 @@ export function PreviewApp() {
         return jsonRes({ id }, 201);
       }
 
-      const noteMatch = pfad.match(/^\/notes\/([^/]+)$/);
-      if (noteMatch) {
-        const noteId = decodeURIComponent(noteMatch[1]);
-        if (method === 'PATCH') {
-          speicher.notizen = speicher.notizen.map((n) =>
-            n.id === noteId
-              ? {
-                  ...n,
-                  ...(body.text !== undefined ? { text: body.text } : {}),
-                  ...(body.status !== undefined ? { status: body.status } : {}),
-                  ...(body.cornerPosition !== undefined ? { cornerPosition: body.cornerPosition } : {}),
-                  ...(body.visibility !== undefined
-                    ? { visibility: normalisiereSichtbarkeit(body.visibility) }
-                    : {}),
-                  ...(body.color !== undefined ? { color: body.color } : {}),
-                  updatedAt: new Date().toISOString(),
-                }
-              : n
+      const csvImportMatch = pfad.match(/^\/reels\/([^/]+)\/breakdown-import$/);
+      if (method === 'POST' && csvImportMatch) {
+        const reelId = decodeURIComponent(csvImportMatch[1]);
+        const patches: Array<{ playId?: string; playNumber: number; breakdown: PlayBreakdownDaten }> =
+          Array.isArray(body.playPatches) ? body.playPatches : [];
+        let updatedPlays = 0;
+        for (const patch of patches) {
+          const zielPlay = speicher.plays.find(
+            (p) =>
+              p.reelId === reelId &&
+              (patch.playId ? p.id === patch.playId : p.playNumber === patch.playNumber)
           );
-          return jsonRes({ ok: true });
+          if (zielPlay) {
+            zielPlay.breakdown = { ...zielPlay.breakdown, ...(patch.breakdown ?? {}) };
+            updatedPlays += 1;
+          }
         }
-        if (method === 'DELETE') {
-          speicher.notizen = speicher.notizen.filter((n) => n.id !== noteId);
-          return jsonRes({ ok: true });
-        }
+        return jsonRes({ ok: true, updatedPlays, addedFields: 0 });
       }
 
       // Schema & Playlists
       if (method === 'GET' && pfad === '/schema') return jsonRes({ schema });
       if (method === 'PUT' && pfad === '/schema') {
-        speicher.schemaByTeam[team.id] = {
+        speicher.schemaByScope[curWsId] = {
           ...schema,
           ...body,
           updatedAt: new Date().toISOString(),
         };
-        return jsonRes({ schema: speicher.schemaByTeam[team.id] });
+        return jsonRes({ schema: speicher.schemaByScope[curWsId] });
       }
       if (method === 'GET' && pfad === '/playlists') {
-        return jsonRes({ playlists: speicher.playlists.filter((p) => p.teamId === team.id) });
+        return jsonRes({ playlists: speicher.playlists.filter((p) => p.teamId === curWsId) });
       }
       if (method === 'POST' && pfad === '/playlists') {
         const id = `pl-${Date.now()}`;
         speicher.playlists.unshift({
           id,
-          teamId: team.id,
+          teamId: curWsId,
           ...body,
           createdBy: DEMO_USER.uuid,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
         return jsonRes({ id }, 201);
-      }
-      const delPlMatch = pfad.match(/^\/playlists\/([^/]+)$/);
-      if (delPlMatch && method === 'DELETE') {
-        const plId = decodeURIComponent(delPlMatch[1]);
-        speicher.playlists = speicher.playlists.filter((p) => p.id !== plId);
-        return jsonRes({ ok: true });
       }
 
       return jsonRes({ ok: true });
@@ -1059,23 +998,61 @@ export function PreviewApp() {
   const laufzeitCtx: PluginLaufzeitKontext = useMemo(
     () => ({
       pluginId: plugin.manifest.id,
-      club: DEMO_CLUB,
-      team: aktivesTeam,
-      user: DEMO_USER,
-      clubRolle,
-      effektiveTeamRolle,
-      userGroups,
+      activeScope,
+      space: aktiverSpace,
+      spaceBreadcrumbs: aktiverSpace
+        ? [
+            {
+              id: aktiverSpace.id,
+              name: aktiverSpace.name,
+              slug: aktiverSpace.slug,
+              kind: aktiverSpace.kind,
+              depth: aktiverSpace.depth,
+            },
+          ]
+        : [],
+      effectiveRole,
+      userTags,
+      memberSpaces,
       isReadOnly,
+      lockInfo:
+        aktiverSpace?.status === 'LOCKED'
+          ? {
+              ownerNode: aktiverSpace.lockOwnerNode ?? 'sync-node-eu-1',
+              expiresAt: aktiverSpace.lockExpiresAt ?? null,
+            }
+          : null,
+      user: DEMO_USER,
       locale: 'de',
       activeView: aktiveRoute,
-      apiBaseUrl: `/api/v2/plugins/${plugin.manifest.id}/teams/${aktivesTeam.id}`,
+      apiBaseUrl: istUserScope
+        ? `/api/v3/plugins/${plugin.manifest.id}/user`
+        : `/api/v3/plugins/${plugin.manifest.id}/spaces/${aktiverSpace!.id}`,
       apiFetch,
       navigateToView: (segment: string) => {
         setAnsicht('plugin');
         setAktiveRoute(segment);
       },
+      navigateToUri: (uri: string) => {
+        if (uri.startsWith('sideline://video/reel/')) {
+          setAnsicht('plugin');
+          setAktiveRoute('film-room');
+          return true;
+        }
+        return false;
+      },
     }),
-    [aktivesTeam, clubRolle, effektiveTeamRolle, userGroups, isReadOnly, aktiveRoute, apiFetch]
+    [
+      activeScope,
+      aktiverSpace,
+      effectiveRole,
+      userTags,
+      memberSpaces,
+      isReadOnly,
+      aktiveRoute,
+      istUserScope,
+      apiFetch,
+    ]
   );
 
   const settingsProps: PluginSettingsPanelProps = useMemo(
@@ -1083,23 +1060,23 @@ export function PreviewApp() {
       panelId:
         settingsZiel === 'account'
           ? 'video-hotkeys'
-          : settingsZiel === 'club'
+          : settingsZiel === 'space'
             ? 'video-schema'
             : 'video-storage',
       target: settingsZiel,
-      club: DEMO_CLUB,
-      team: aktivesTeam,
+      space: aktiverSpace,
       user: DEMO_USER,
       locale: 'de',
       apiFetch,
       onContextRefresh: async () => undefined,
     }),
-    [settingsZiel, aktivesTeam, apiFetch]
+    [settingsZiel, aktiverSpace, apiFetch]
   );
 
   const sidebarGroups = plugin.manifest.navigation?.sidebarGroups ?? [];
   const HauptAnsicht = plugin.HauptAnsicht;
   const SettingsPanel = plugin.SettingsPanel;
+  const EntitySlotComp = plugin.EntitySlot;
   const OeffentlicheAnsicht = plugin.OeffentlicheAnsicht;
 
   return (
@@ -1115,7 +1092,7 @@ export function PreviewApp() {
             </span>
             <span className="text-sl-border-strong">/</span>
             <span className="text-xs font-medium text-sl-muted">
-              {plugin.manifest.name} (SDK v{plugin.manifest.sdkVersion})
+              {plugin.manifest.name} (v{plugin.manifest.version} · SDK v{plugin.manifest.sdkVersion})
             </span>
           </div>
 
@@ -1139,43 +1116,46 @@ export function PreviewApp() {
               {themeModus === 'light' ? 'Hell' : 'Dunkel'}
             </button>
             <select
-              aria-label="Team wählen"
-              value={aktivesTeamId}
-              onChange={(e) => setAktivesTeamId(e.target.value)}
+              aria-label="Scope / Space wählen"
+              value={scopeAuswahl}
+              onChange={(e) => setScopeAuswahl(e.target.value)}
               className="rounded-md border border-sl-border bg-sl-surface px-2.5 py-1 text-xs text-sl-heading"
             >
-              {DEMO_TEAMS.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                  {t.status === 'ARCHIVED' ? ' (Read-Only)' : ''}
+              <option value="__USER__">Mein Bereich (User-Scope)</option>
+              {DEMO_SPACES.map((s) => (
+                <option key={s.id} value={s.id}>
+                  Space: {s.name}
+                  {s.status !== 'ACTIVE' ? ` (${s.status})` : ''}
                 </option>
               ))}
             </select>
 
-            <select
-              aria-label="Rolle testen"
-              value={rollenPreset}
-              onChange={(e) => setRollenPreset(e.target.value as RollenPreset)}
-              className="rounded-md border border-sl-border bg-sl-surface px-2.5 py-1 text-xs text-sl-heading"
-            >
-              <option value="CLUB_ADMIN">Vereins-Admin</option>
-              <option value="TEAM_ADMIN">Team-Admin</option>
-              <option value="STAFF">Staff / Coach</option>
-              <option value="MEMBER">Mitglied / Spieler</option>
-            </select>
-
-            {rollenPreset === 'MEMBER' && (
+            {!istUserScope && (
               <select
-                aria-label="Benutzergruppe testen"
-                value={gruppenPreset}
-                onChange={(e) => setGruppenPreset(e.target.value as typeof gruppenPreset)}
+                aria-label="Space-Rolle testen"
+                value={rolle}
+                onChange={(e) => setRolle(e.target.value as SpaceRolle)}
                 className="rounded-md border border-sl-border bg-sl-surface px-2.5 py-1 text-xs text-sl-heading"
               >
-                <option value="Offense">Gruppe: Offense</option>
-                <option value="Defense">Gruppe: Defense</option>
-                <option value="Special Teams">Gruppe: Special Teams</option>
-                <option value="ALL">Alle Gruppen</option>
-                <option value="NONE">Keine Gruppe</option>
+                <option value="SPACE_ADMIN">Space-Admin</option>
+                <option value="STAFF">Staff / Trainer</option>
+                <option value="MEMBER">Mitglied</option>
+                <option value="GUEST">Gast (Read-Only)</option>
+              </select>
+            )}
+
+            {!istUserScope && rolle === 'MEMBER' && (
+              <select
+                aria-label="Space-Tags testen"
+                value={tagPreset}
+                onChange={(e) => setTagPreset(e.target.value as typeof tagPreset)}
+                className="rounded-md border border-sl-border bg-sl-surface px-2.5 py-1 text-xs text-sl-heading"
+              >
+                <option value="Angriff">Tag: Angriff</option>
+                <option value="Abwehr">Tag: Abwehr</option>
+                <option value="Torhüter">Tag: Torhüter</option>
+                <option value="ALL">Alle Tags</option>
+                <option value="NONE">Keine Tags</option>
               </select>
             )}
           </div>
@@ -1183,16 +1163,12 @@ export function PreviewApp() {
       </header>
 
       <div className="mx-auto flex w-full max-w-[1600px] flex-1">
-        {/* SDK v2.0 4-stufige Sidebar-Vorschau */}
         <aside className="hidden w-56 shrink-0 border-r border-sl-border bg-sl-surface/40 p-4 md:flex md:flex-col md:gap-5">
           {sidebarGroups.map((gruppe) => {
             const sichtbareItems = gruppe.items.filter((item) => {
-              if (item.requiredClubRoles?.length && !item.requiredClubRoles.includes(clubRolle)) {
-                return false;
-              }
               if (
-                item.requiredTeamRoles?.length &&
-                !item.requiredTeamRoles.includes(effektiveTeamRolle)
+                item.requiredRoles?.length &&
+                (!effectiveRole || !item.requiredRoles.includes(effectiveRole))
               ) {
                 return false;
               }
@@ -1230,13 +1206,30 @@ export function PreviewApp() {
 
           <div className="space-y-1 border-t border-sl-border pt-4">
             <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-sl-muted">
+              Kalender-Slot
+            </div>
+            <button
+              type="button"
+              onClick={() => setAnsicht('event-slot')}
+              className={`w-full rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
+                ansicht === 'event-slot'
+                  ? 'bg-sl-accent/15 text-sl-accent'
+                  : 'text-sl-primary hover:bg-sl-elevated hover:text-sl-heading'
+              }`}
+            >
+              Termin-Slot „Videos“
+            </button>
+          </div>
+
+          <div className="space-y-1 border-t border-sl-border pt-4">
+            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-sl-muted">
               Einstellungen
             </div>
             {(
               [
                 ['account', 'Account: Hotkeys'],
-                ['club', 'Verein: Schema & Saisons'],
-                ['system', 'System: Video-Speicher'],
+                ['space', 'Space: Schema & Tags'],
+                ['system', 'System: Multi-Pool'],
               ] as const
             ).map(([ziel, label]) => (
               <button
@@ -1272,6 +1265,24 @@ export function PreviewApp() {
                 Zurück zur Vorschau
               </button>
               <OeffentlicheAnsicht token={shareToken} locale="de" />
+            </div>
+          ) : ansicht === 'event-slot' && EntitySlotComp ? (
+            <div className="mx-auto max-w-4xl space-y-4">
+              <div className="rounded-xl border border-sl-border bg-sl-surface p-4">
+                <div className="text-xs font-semibold text-sl-accent">
+                  Simulierter Kalender-Termin ({DEMO_EVENT_URI})
+                </div>
+                <h1 className="mt-1 text-lg font-bold text-sl-heading">
+                  Heimspiel vs. Berlin Rebels
+                </h1>
+              </div>
+              <EntitySlotComp
+                slotId="event-videos"
+                entityType="event"
+                entityUri={DEMO_EVENT_URI}
+                entityMeta={{ title: 'Heimspiel vs. Berlin Rebels', date: '2026-11-14' }}
+                ctx={laufzeitCtx}
+              />
             </div>
           ) : ansicht === 'settings' && SettingsPanel ? (
             <SettingsPanel {...settingsProps} />

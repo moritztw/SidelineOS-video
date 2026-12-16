@@ -1,4 +1,11 @@
-import type { ClubSpeicherStatus } from '@sidelineos/plugin-sdk';
+import type {
+  ActiveScope,
+  CopyScopeObjectsResult,
+  MigrateScopeObjectsResult,
+  ObjectLocation,
+  ScopePoolSummary,
+  SpeicherStatus,
+} from '@sidelineos/plugin-sdk';
 import type {
   BenutzerVideoPraeferenzen,
   ClubReelUebersicht,
@@ -30,12 +37,21 @@ export type ApiFetchFn = (subPfad: string, init?: RequestInit) => Promise<Respon
 export class VideoApiError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly lockOwnerNode?: string;
+  readonly lockExpiresAt?: string | null;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    extra?: { lockOwnerNode?: string; lockExpiresAt?: string | null }
+  ) {
     super(message);
     this.name = 'VideoApiError';
     this.status = status;
     this.code = code;
+    this.lockOwnerNode = extra?.lockOwnerNode;
+    this.lockExpiresAt = extra?.lockExpiresAt;
   }
 }
 
@@ -45,21 +61,46 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
       fehler?: string;
       error?: string;
       code?: string;
+      lockOwnerNode?: string;
+      lockExpiresAt?: string | null;
     };
     const code = body.code;
     if (res.status === 413 || code === 'STORAGE_QUOTA_EXCEEDED') {
       throw new VideoApiError(
         body.fehler ??
-          'Speicherlimit des Vereins erreicht (HTTP 413). Bitte Speicher freigeben oder Kontingent erhöhen.',
+          'Speicherlimit erreicht (HTTP 413). Bitte Speicher freigeben, einen anderen Pool wählen oder das Kontingent erhöhen.',
         413,
         'STORAGE_QUOTA_EXCEEDED'
       );
     }
-    if (res.status === 409 || code === 'TEAM_ARCHIVED_READ_ONLY') {
+    if (res.status === 423 || code === 'SPACE_LOCKED') {
       throw new VideoApiError(
-        body.fehler ?? 'Dieses Team ist archiviert (Nur-Lese-Modus). Änderungen sind gesperrt.',
+        body.fehler ??
+          'Dieser Space ist vorübergehend extern gesperrt (HTTP 423). Änderungen sind derzeit nicht möglich.',
+        423,
+        'SPACE_LOCKED',
+        { lockOwnerNode: body.lockOwnerNode, lockExpiresAt: body.lockExpiresAt }
+      );
+    }
+    if (res.status === 409 && (code === 'SPACE_ARCHIVED' || code === 'TEAM_ARCHIVED_READ_ONLY')) {
+      throw new VideoApiError(
+        body.fehler ?? 'Dieser Space ist archiviert (Nur-Lese-Modus). Änderungen sind gesperrt.',
         409,
-        'TEAM_ARCHIVED_READ_ONLY'
+        'SPACE_ARCHIVED'
+      );
+    }
+    if (res.status === 409 && code === 'STORAGE_NODE_UNAVAILABLE') {
+      throw new VideoApiError(
+        body.fehler ?? 'Der gewählte Speicher-Pool ist aktuell nicht beschreibbar (DRAINING/READ_ONLY).',
+        409,
+        'STORAGE_NODE_UNAVAILABLE'
+      );
+    }
+    if (res.status === 403 && code === 'STORAGE_NODE_SCOPE_MISMATCH') {
+      throw new VideoApiError(
+        body.fehler ?? 'Der gewählte Speicher-Pool gehört nicht zum aktiven Scope.',
+        403,
+        'STORAGE_NODE_SCOPE_MISMATCH'
       );
     }
     throw new VideoApiError(body.fehler ?? body.error ?? `HTTP ${res.status}`, res.status, code);
@@ -80,12 +121,12 @@ async function callApi<T>(apiFetch: ApiFetchFn, pfad: string, init: RequestInit 
 }
 
 /**
- * SDK v2.0 API-Client: Nutzt ausschließlich das vom Core injizierte `ctx.apiFetch(subPfad, init)`.
- * Kein hartkodierter `/api/v1/...`-Pfad mehr!
+ * SDK v3.0 API-Client: Nutzt ausschließlich das vom Core injizierte `ctx.apiFetch(subPfad, init)`
+ * inklusive der Storage-Gateway-Subrouten (`/_storage/*`) sowie Plugin-Backend-Routen.
  */
 export function erstelleVideoApi(apiFetch: ApiFetchFn) {
   return {
-    // --- Saisons (Plugin-Entität in SDK v2.0) ---
+    // --- Saisons ---
     holeSaisons(): Promise<{ seasons: PluginSaisonEintrag[]; activeSeason: string }> {
       return callApi(apiFetch, '/seasons');
     },
@@ -107,7 +148,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       });
     },
 
-    // --- Speicher- & Zero-Storage-Status (#13) ---
+    // --- Speicher-Status, Multi-Pool-Ökosystem & 2-Ebenen-Migration ---
     holeStorageStatus(): Promise<{
       storageStatus: ScopeSpeicherInfo;
       isZeroStorageDemo: boolean;
@@ -115,13 +156,90 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       return callApi(apiFetch, '/storage/status');
     },
 
-    // --- Reels (User-, Team- & Club-Scope inkl. Zero-Storage-Demo) ---
-    holeReels(season: string): Promise<{
+    async holeStoragePools(): Promise<{ pools: ScopePoolSummary[] }> {
+      try {
+        const res = await callApi<{ pools?: ScopePoolSummary[] } | ScopePoolSummary[]>(
+          apiFetch,
+          '/_storage/pools'
+        );
+        return { pools: Array.isArray(res) ? res : (res.pools ?? []) };
+      } catch {
+        return callApi<{ pools: ScopePoolSummary[] }>(apiFetch, '/storage/pools').catch(() => ({
+          pools: [],
+        }));
+      }
+    },
+
+    async holeStorageLocations(params?: {
+      objectKeys?: string[];
+      entityUri?: string;
+      prefix?: string;
+    }): Promise<{ locations: ObjectLocation[] }> {
+      try {
+        const res = await callApi<{ locations?: ObjectLocation[] } | ObjectLocation[]>(
+          apiFetch,
+          '/_storage/locations',
+          {
+            method: 'POST',
+            body: JSON.stringify(params ?? {}),
+          }
+        );
+        return { locations: Array.isArray(res) ? res : (res.locations ?? []) };
+      } catch {
+        return { locations: [] };
+      }
+    },
+
+    migriereReelPool(
+      reelId: string,
+      payload: { targetNodeId: string; deleteSource?: boolean }
+    ): Promise<{ ok: boolean; result: MigrateScopeObjectsResult; storageNodeId: string }> {
+      return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/storage/migrate`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+
+    kopiereReelInScope(
+      reelId: string,
+      payload: {
+        targetScope: ActiveScope;
+        targetNodeId?: string;
+        targetTitle?: string;
+        includeBreakdown?: boolean;
+      }
+    ): Promise<{
+      ok: boolean;
+      newReelId: string;
+      copyResult: CopyScopeObjectsResult;
+    }> {
+      return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/storage/copy-to-scope`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+
+    // --- Reels (User- & Space-Scope inkl. Calendar-Event-Filter & Zero-Storage-Demo) ---
+    holeReels(
+      season: string,
+      optionen?: { eventUri?: string }
+    ): Promise<{
       reels: VideoReelEintrag[];
       storageStatus?: ScopeSpeicherInfo;
       isZeroStorageDemo?: boolean;
     }> {
-      return callApi(apiFetch, `/reels?season=${encodeURIComponent(season)}`);
+      const qs = new URLSearchParams();
+      if (season) qs.set('season', season);
+      if (optionen?.eventUri) qs.set('eventUri', optionen.eventUri);
+      return callApi(apiFetch, `/reels?${qs.toString()}`);
+    },
+
+    holeReelsFuerEvent(eventUri: string): Promise<{
+      reels: VideoReelEintrag[];
+      storageStatus?: ScopeSpeicherInfo;
+      isZeroStorageDemo?: boolean;
+    }> {
+      return callApi(apiFetch, `/reels?season=ALL&eventUri=${encodeURIComponent(eventUri)}`);
     },
 
     holeReelDetails(reelId: string): Promise<{
@@ -138,8 +256,11 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       title?: string;
       category?: VideoKategorie;
       eventDate?: string;
+      eventUri?: string | null;
+      storageNodeId?: string;
       season?: string;
       visibility?: SichtbarkeitsStufe;
+      allowedTags?: string[];
       shareScope?: ReelShareScope;
       clubWideAccessMode?: Exclude<ReelAccessMode, 'OWNER'>;
       newCustomFields?: TaggingFeldKonfig[];
@@ -172,8 +293,10 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
         title?: string;
         category?: VideoKategorie;
         eventDate?: string;
+        eventUri?: string | null;
         season?: string;
         visibility?: SichtbarkeitsStufe;
+        allowedTags?: string[];
       }
     ): Promise<{ ok: boolean; updatedAt?: string }> {
       return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}`, {
@@ -203,6 +326,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       reelId: string,
       payload: {
         shareScope: ReelShareScope;
+        allowedTags?: string[];
         clubWideAccessMode?: Exclude<ReelAccessMode, 'OWNER'>;
         sharedTeams?: Array<{
           teamId: string;
@@ -402,23 +526,24 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       });
     },
 
-    // --- Club-Scope & Vereins-Teams (#10) ---
+    // --- Space-Verwaltung (SDK v3.0 Space-Mediathek) ---
     holeClubTeams(): Promise<{ teams: ClubTeamInfo[] }> {
-      return callApi(apiFetch, '/club/teams');
+      return callApi(apiFetch, '/space/spaces');
     },
 
     holeClubReels(): Promise<{
       reels: ClubReelUebersicht[];
       teams: ClubTeamInfo[];
-      speicher?: ClubSpeicherStatus | null;
+      speicher?: SpeicherStatus | null;
     }> {
-      return callApi(apiFetch, '/club/reels');
+      return callApi(apiFetch, '/space/reels');
     },
 
     aktualisiereClubReelFreigabe(
       reelId: string,
       payload: {
         shareScope: ReelShareScope;
+        allowedTags?: string[];
         clubWideAccessMode?: Exclude<ReelAccessMode, 'OWNER'>;
         sharedTeams?: Array<{
           teamId: string;
@@ -428,35 +553,19 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
         }>;
       }
     ): Promise<{ ok: boolean; refCount: number }> {
-      return callApi(apiFetch, `/club/reels/${encodeURIComponent(reelId)}/sharing`, {
+      return callApi(apiFetch, `/space/reels/${encodeURIComponent(reelId)}/sharing`, {
         method: 'PATCH',
         body: JSON.stringify(payload),
       });
     },
 
     loescheClubReel(reelId: string): Promise<{ ok: boolean }> {
-      return callApi(apiFetch, `/club/reels/${encodeURIComponent(reelId)}`, {
+      return callApi(apiFetch, `/space/reels/${encodeURIComponent(reelId)}`, {
         method: 'DELETE',
       });
     },
 
-    // --- Team-Sharing & Public Links ---
-    teileAnTeam(
-      reelId: string,
-      payload: {
-        targetTeamId: string;
-        targetTeamName?: string;
-        accessMode?: Exclude<ReelAccessMode, 'OWNER'>;
-        allowedFields: string[];
-        season?: string;
-      }
-    ): Promise<{ accessId: string }> {
-      return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/share-team`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-    },
-
+    // --- Public Links ---
     holeShareLinks(reelId: string): Promise<{ links: PublicShareLinkInfo[] }> {
       return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/share-links`);
     },
@@ -482,7 +591,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       });
     },
 
-    // --- Granulare Zero-Copy-Shares (mod_video_shares, vorbereitet für Nutzer-zu-Nutzer #13) ---
+    // --- Hybrid Principal-Shares (Core ctx.grants + mod_video_shares) ---
     holeVideoShares(reelId: string): Promise<{ shares: VideoShareEintrag[] }> {
       return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/shares`);
     },
@@ -494,6 +603,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
         targetLabel?: string;
         permissions: VideoSharePermission[];
         allowedFields?: string[] | null;
+        expiresAt?: string | null;
       }
     ): Promise<{ share: VideoShareEintrag }> {
       return callApi(apiFetch, `/reels/${encodeURIComponent(reelId)}/shares`, {
@@ -509,6 +619,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
         targetLabel?: string;
         permissions?: VideoSharePermission[];
         allowedFields?: string[] | null;
+        expiresAt?: string | null;
       }
     ): Promise<{ ok: boolean }> {
       return callApi(
@@ -537,24 +648,30 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       return callApi(apiFetch, '/shares/incoming');
     },
 
-    // --- Storage Presign / Multipart Upload (SDK v2.0 ctx.storage inkl. fileSizeBytes Quota) ---
+    // --- Multi-Pool Storage Presign / Multipart Upload (SDK v3.0 inkl. targetNodeId & entityUri) ---
     async ladeDateiZuStorage(
       file: File,
       objectPath: string,
-      onProgress?: (prozent: number) => void
-    ): Promise<{ key: string }> {
+      onProgress?: (prozent: number) => void,
+      optionen?: { targetNodeId?: string; entityUri?: string }
+    ): Promise<{ key: string; nodeId?: string }> {
       const CHUNK_SIZE = 5 * 1024 * 1024;
+      const basisPayload = {
+        objectPath,
+        contentType: file.type || 'video/mp4',
+        fileSizeBytes: file.size,
+        sizeBytes: file.size,
+        ...(optionen?.targetNodeId ? { targetNodeId: optionen.targetNodeId } : {}),
+        ...(optionen?.entityUri ? { entityUri: optionen.entityUri } : {}),
+      };
+
       if (file.size <= CHUNK_SIZE) {
-        const { url, key } = await callApi<{ url: string; key: string }>(
+        const { url, key, nodeId } = await callApi<{ url: string; key: string; nodeId?: string }>(
           apiFetch,
           '/storage/presign-upload',
           {
             method: 'POST',
-            body: JSON.stringify({
-              objectPath,
-              contentType: file.type || 'video/mp4',
-              fileSizeBytes: file.size,
-            }),
+            body: JSON.stringify(basisPayload),
           }
         );
         const putRes = await fetch(url, {
@@ -566,19 +683,15 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
           throw new VideoApiError(`Storage-Upload fehlgeschlagen (HTTP ${putRes.status})`, putRes.status);
         }
         onProgress?.(100);
-        return { key };
+        return { key, nodeId };
       }
 
-      const init = await callApi<{ uploadId: string; key: string }>(
+      const init = await callApi<{ uploadId: string; key: string; nodeId?: string }>(
         apiFetch,
         '/storage/multipart/init',
         {
           method: 'POST',
-          body: JSON.stringify({
-            objectPath,
-            contentType: file.type || 'video/mp4',
-            fileSizeBytes: file.size,
-          }),
+          body: JSON.stringify(basisPayload),
         }
       );
 
@@ -621,7 +734,7 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
             parts,
           }),
         });
-        return { key: done.key };
+        return { key: done.key, nodeId: init.nodeId };
       } catch (err) {
         await callApi(apiFetch, '/storage/multipart/abort', {
           method: 'POST',
@@ -639,7 +752,7 @@ export async function holeOeffentlichenShare(
   token: string
 ): Promise<{ status: number; data?: PublicShareAnsichtDaten; fehler?: string }> {
   const res = await fetch(
-    `/api/v2/public/plugins/video-analysis/share/${encodeURIComponent(token)}`
+    `/api/v3/public/plugins/video/share/${encodeURIComponent(token)}`
   );
   const body = (await res.json().catch(() => ({}))) as PublicShareAnsichtDaten & {
     fehler?: string;

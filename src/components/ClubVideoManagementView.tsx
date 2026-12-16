@@ -16,6 +16,7 @@ import type {
   ReelShareScope,
   VideoReelEintrag,
 } from '../types/video';
+import { StorageActionsModal } from './StorageActionsModal';
 import { TeamShareModal } from './TeamShareModal';
 
 function formatiereBytes(bytes: number): string {
@@ -38,29 +39,30 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
   const [laedt, setLaedt] = useState(true);
   const [fehler, setFehler] = useState<string | null>(null);
   const [suche, setSuche] = useState('');
-  const [teamFilter, setTeamFilter] = useState<string>('ALL');
+  const [spaceFilter, setSpaceFilter] = useState<string>('ALL');
   const [saisonFilter, setSaisonFilter] = useState<string>('ALL');
   const [scopeFilter, setScopeFilter] = useState<'ALL' | ReelShareScope>('ALL');
   const [shareZiel, setShareZiel] = useState<ClubReelUebersicht | null>(null);
+  const [storageZiel, setStorageZiel] = useState<ClubReelUebersicht | null>(null);
 
-  const ladeClubDaten = useCallback(async () => {
+  const ladeSpaceDaten = useCallback(async () => {
     setLaedt(true);
     setFehler(null);
     try {
       const res = await api.holeClubReels();
       setReels(res.reels);
     } catch (err) {
-      setFehler(err instanceof Error ? err.message : 'Vereins-Videos konnten nicht geladen werden.');
+      setFehler(err instanceof Error ? err.message : 'Space-Videos konnten nicht geladen werden.');
     } finally {
       setLaedt(false);
     }
   }, [api]);
 
   useEffect(() => {
-    void ladeClubDaten();
-  }, [ladeClubDaten]);
+    void ladeSpaceDaten();
+  }, [ladeSpaceDaten]);
 
-  const alleTeams = useMemo(() => {
+  const alleSpaces = useMemo(() => {
     const map = new Map<string, string>();
     for (const r of reels) {
       if (r.ownerTeamId) {
@@ -84,7 +86,7 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
   const gefilterteReels = useMemo(() => {
     const q = suche.trim().toLowerCase();
     return reels.filter((r) => {
-      if (teamFilter !== 'ALL' && r.ownerTeamId !== teamFilter) return false;
+      if (spaceFilter !== 'ALL' && r.ownerTeamId !== spaceFilter) return false;
       if (saisonFilter !== 'ALL' && r.season !== saisonFilter) return false;
       if (scopeFilter !== 'ALL' && r.shareScope !== scopeFilter) return false;
       if (q) {
@@ -93,14 +95,14 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
       }
       return true;
     });
-  }, [reels, suche, teamFilter, saisonFilter, scopeFilter]);
+  }, [reels, suche, spaceFilter, saisonFilter, scopeFilter]);
 
   const gesamtBytes = useMemo(
     () => reels.reduce((sum, r) => sum + (r.totalSizeBytes || 0), 0),
     [reels]
   );
 
-  const speicherQuota = ctx.club?.speicher;
+  const speicherQuota = ctx.space?.speicher;
   const quotaBelegt = speicherQuota?.usedBytes ?? gesamtBytes;
   const quotaLimit = speicherQuota?.quotaBytes ?? null;
   const quotaProzent =
@@ -110,6 +112,8 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
     switch (reel.shareScope) {
       case 'PRIVATE_ADMIN':
         return t('scopePrivateAdmin');
+      case 'SELECTED_TAGS':
+        return t('scopeSelectedTags');
       case 'CLUB_WIDE':
         return `${t('scopeClubWide')} (${
           reel.clubWideAccessMode === 'OWN_BREAKDOWN'
@@ -119,11 +123,12 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
       case 'SELECTED_TEAMS':
         return `${t('scopeSelectedTeams')} (${reel.sharedTeams.length})`;
       default:
-        return t('scopeTeamOnly');
+        return t('scopeSpaceMembers');
     }
   };
 
   const handleLoeschen = async (reel: ClubReelUebersicht) => {
+    if (ctx.isReadOnly) return;
     setFehler(null);
     try {
       await api.loescheClubReel(reel.reelId);
@@ -133,33 +138,33 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
     }
   };
 
-  const alsVideoReelEintrag = (clubReel: ClubReelUebersicht): VideoReelEintrag => ({
-    id: clubReel.reelId,
-    accessId: `club-${clubReel.reelId}`,
-    teamId: clubReel.ownerTeamId,
-    clubId: clubReel.ownerClubId,
-    saison: clubReel.season,
-    title: clubReel.title,
-    category: clubReel.category,
-    eventDate: clubReel.eventDate,
-    visibility: clubReel.visibility,
-    angles: clubReel.angles,
-    playCount: clubReel.playCount,
-    shareScope: clubReel.shareScope,
-    clubWideAccessMode: clubReel.clubWideAccessMode,
-    sharedFromTeamName: clubReel.ownerTeamName,
-    totalSizeBytes: clubReel.totalSizeBytes,
-    refCount: clubReel.refCount,
-    sharedTeams: clubReel.sharedTeams,
-    createdBy: clubReel.createdBy || ctx.user.uuid,
-    createdAt: clubReel.createdAt,
-    updatedAt: clubReel.updatedAt,
+  const alsVideoReelEintrag = (spaceReel: ClubReelUebersicht): VideoReelEintrag => ({
+    id: spaceReel.reelId,
+    accessId: `space-${spaceReel.reelId}`,
+    teamId: spaceReel.ownerTeamId,
+    clubId: spaceReel.ownerClubId,
+    saison: spaceReel.season,
+    title: spaceReel.title,
+    category: spaceReel.category,
+    eventDate: spaceReel.eventDate,
+    visibility: spaceReel.visibility,
+    angles: spaceReel.angles,
+    playCount: spaceReel.playCount,
+    shareScope: spaceReel.shareScope,
+    clubWideAccessMode: spaceReel.clubWideAccessMode,
+    sharedFromTeamName: spaceReel.ownerTeamName,
+    totalSizeBytes: spaceReel.totalSizeBytes,
+    refCount: spaceReel.refCount,
+    sharedTeams: spaceReel.sharedTeams,
+    createdBy: spaceReel.createdBy || ctx.user.uuid,
+    createdAt: spaceReel.createdAt,
+    updatedAt: spaceReel.updatedAt,
   });
 
-  if (ctx.clubRolle !== 'CLUB_ADMIN') {
+  if (ctx.effectiveRole !== 'SPACE_ADMIN') {
     return (
       <div className="rounded-xl border border-sl-border bg-sl-surface p-8 text-center text-sm text-sl-muted">
-        Die vereinsweite Videoverwaltung ist ausschließlich für Club-Administratoren verfügbar.
+        Die Space-Videoverwaltung ist ausschließlich für Space-Administratoren verfügbar.
       </div>
     );
   }
@@ -170,7 +175,7 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 text-xs font-medium text-sl-accent">
             <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{ctx.club?.name ?? 'Verein'}</span>
+            <span>{ctx.space?.name ?? 'Space'}</span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-sl-heading">
             {t('clubLibraryTitle')}
@@ -180,7 +185,7 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
 
         <button
           type="button"
-          onClick={() => void ladeClubDaten()}
+          onClick={() => void ladeSpaceDaten()}
           className="inline-flex h-9 items-center gap-2 rounded-lg border border-sl-border bg-sl-surface px-3.5 text-xs font-medium text-sl-heading hover:border-sl-accent whitespace-nowrap shrink-0"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${laedt ? 'animate-spin' : ''}`} aria-hidden="true" />
@@ -188,13 +193,13 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
         </button>
       </header>
 
-      {/* Vereinsspeicher & Kennzahlen */}
+      {/* Space-Speicher & Kennzahlen */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-2 md:col-span-2">
           <div className="flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-2 font-semibold text-sl-heading">
               <HardDrive className="h-4 w-4 text-sl-accent" aria-hidden="true" />
-              Vereinsspeicher (Zero-Copy dedupliziert)
+              Space-Speicher (Zero-Copy dedupliziert)
             </span>
             <span className="font-mono text-sl-primary video-tabular">
               {formatiereBytes(quotaBelegt)}
@@ -210,7 +215,7 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
           </div>
           <div className="text-[11px] text-sl-muted video-tabular">
             Videoanalyse-Reels: {formatiereBytes(gesamtBytes)} über {reels.length} Medien-Reels
-            (Team-Freigaben teilen dieselben Storage-Objekte per Referenzzähler).
+            (Freigaben teilen dieselben Storage-Objekte per Referenzzähler).
           </div>
         </div>
 
@@ -219,15 +224,19 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
           <div className="mt-2 grid grid-cols-2 gap-2 text-xs video-tabular">
             <div>
               <div className="font-mono text-lg font-bold text-sl-heading">
-                {reels.filter((r) => r.shareScope === 'CLUB_WIDE').length}
+                {
+                  reels.filter(
+                    (r) => r.shareScope === 'SPACE_MEMBERS' || r.shareScope === 'TEAM_ONLY'
+                  ).length
+                }
               </div>
-              <div className="text-[11px] text-sl-muted">Vereinsweit</div>
+              <div className="text-[11px] text-sl-muted">Space-Mitglieder</div>
             </div>
             <div>
               <div className="font-mono text-lg font-bold text-sl-heading">
-                {reels.filter((r) => r.shareScope === 'SELECTED_TEAMS').length}
+                {reels.filter((r) => r.sharedTeams.length > 0 || r.shareScope === 'SELECTED_TAGS').length}
               </div>
-              <div className="text-[11px] text-sl-muted">Team-Freigaben</div>
+              <div className="text-[11px] text-sl-muted">Geteilt / Tags</div>
             </div>
           </div>
         </div>
@@ -250,15 +259,15 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
         </div>
 
         <select
-          aria-label="Nach Quell-Team filtern"
-          value={teamFilter}
-          onChange={(e) => setTeamFilter(e.target.value)}
+          aria-label="Nach Quell-Space filtern"
+          value={spaceFilter}
+          onChange={(e) => setSpaceFilter(e.target.value)}
           className="h-9 rounded-lg border border-sl-border bg-sl-surface px-3 text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
         >
-          <option value="ALL">Alle Teams</option>
-          {alleTeams.map((tm) => (
-            <option key={tm.id} value={tm.id}>
-              {tm.name}
+          <option value="ALL">Alle Spaces</option>
+          {alleSpaces.map((sp) => (
+            <option key={sp.id} value={sp.id}>
+              {sp.name}
             </option>
           ))}
         </select>
@@ -285,9 +294,8 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
         >
           <option value="ALL">Alle Freigaben</option>
           <option value="PRIVATE_ADMIN">{t('scopePrivateAdmin')}</option>
-          <option value="TEAM_ONLY">{t('scopeTeamOnly')}</option>
-          <option value="CLUB_WIDE">{t('scopeClubWide')}</option>
-          <option value="SELECTED_TEAMS">{t('scopeSelectedTeams')}</option>
+          <option value="SPACE_MEMBERS">{t('scopeSpaceMembers')}</option>
+          <option value="SELECTED_TAGS">{t('scopeSelectedTags')}</option>
         </select>
       </div>
 
@@ -310,11 +318,11 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
         <div className="flex flex-col items-center justify-center rounded-xl border border-sl-border bg-sl-surface px-6 py-14 text-center">
           <Film className="h-8 w-8 text-sl-subtle" aria-hidden="true" />
           <h2 className="mt-3 text-sm font-semibold text-sl-heading">
-            Keine Vereins-Videos gefunden
+            Keine Space-Videos gefunden
           </h2>
           <p className="mt-1 text-xs text-sl-muted">
-            Sobald Teams Spiel- oder Trainingsvideos hochladen, erscheinen sie hier zur zentralen
-            Freigabe- und Speicherverwaltung.
+            Sobald Spiel- oder Trainingsvideos hochgeladen werden, erscheinen sie hier zur
+            zentralen Freigabe- und Speicherverwaltung.
           </p>
         </div>
       ) : (
@@ -323,7 +331,7 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
             <thead>
               <tr className="border-b border-sl-border bg-sl-canvas font-mono text-[11px] text-sl-muted">
                 <th className="px-4 py-2.5">Reel &amp; Datum</th>
-                <th className="px-4 py-2.5">Quell-Team</th>
+                <th className="px-4 py-2.5">Quell-Space</th>
                 <th className="px-4 py-2.5">Saison</th>
                 <th className="px-4 py-2.5">Freigabe-Status</th>
                 <th className="px-4 py-2.5 text-right">Plays / Refs</th>
@@ -372,17 +380,28 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
                     <div className="inline-flex items-center justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setShareZiel(reel)}
+                        onClick={() => setStorageZiel(reel)}
+                        title="Speicher-Pool & Scope-Kopie"
                         className="inline-flex items-center gap-1 rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1 text-xs font-medium text-sl-heading hover:border-sl-accent whitespace-nowrap"
+                      >
+                        <HardDrive className="h-3 w-3" aria-hidden="true" />
+                        Speicher
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ctx.isReadOnly}
+                        onClick={() => setShareZiel(reel)}
+                        className="inline-flex items-center gap-1 rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1 text-xs font-medium text-sl-heading hover:border-sl-accent disabled:opacity-45 whitespace-nowrap"
                       >
                         <Share2 className="h-3 w-3" aria-hidden="true" />
                         Freigaben
                       </button>
                       <button
                         type="button"
-                        title="Vereinsweit löschen"
+                        disabled={ctx.isReadOnly}
+                        title="Reel löschen"
                         onClick={() => void handleLoeschen(reel)}
-                        className="rounded-md p-1.5 text-sl-muted hover:bg-sl-danger/15 hover:text-sl-danger-text"
+                        className="rounded-md p-1.5 text-sl-muted hover:bg-sl-danger/15 hover:text-sl-danger-text disabled:opacity-45"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -401,7 +420,16 @@ export function ClubVideoManagementView({ ctx }: { ctx: PluginLaufzeitKontext })
           reel={alsVideoReelEintrag(shareZiel)}
           clubScopeMode
           onSchliessen={() => setShareZiel(null)}
-          onAktualisiert={ladeClubDaten}
+          onAktualisiert={ladeSpaceDaten}
+        />
+      )}
+
+      {storageZiel && (
+        <StorageActionsModal
+          ctx={ctx}
+          reel={alsVideoReelEintrag(storageZiel)}
+          onSchliessen={() => setStorageZiel(null)}
+          onAktualisiert={ladeSpaceDaten}
         />
       )}
     </section>

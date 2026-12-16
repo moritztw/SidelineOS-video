@@ -1,6 +1,6 @@
-import { useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import type { PluginLaufzeitKontext } from '@sidelineos/plugin-sdk';
-import { FileJson, FileSpreadsheet, Upload, X } from 'lucide-react';
+import { Calendar, FileJson, FileSpreadsheet, HardDrive, Upload, X } from 'lucide-react';
 import { useVideoAnalysis } from '../context/VideoAnalysisContext';
 import { erstelleVideoTranslator } from '../i18n/woerterbuch';
 import {
@@ -16,6 +16,7 @@ import type {
   SichtbarkeitsStufe,
   VideoKategorie,
 } from '../types/video';
+import { PENDING_EVENT_URI_STORAGE_KEY } from './EventVideoSlot';
 import { HudlCsvImportDialog } from './HudlCsvImportDialog';
 
 type ImportModus = 'CLIP_FILE' | 'TIME_SLICE' | 'BUNDLE';
@@ -50,6 +51,13 @@ async function ermittleVideoDauerMs(file: File, fallbackMs: number): Promise<num
   });
 }
 
+function formatiereSpeicherKurz(bytes: number | null): string {
+  if (bytes === null) return 'Unbegrenzt';
+  if (bytes <= 0) return '0 MB';
+  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB frei`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB frei`;
+}
+
 export function UploadPanel({
   ctx,
   inline = false,
@@ -66,6 +74,9 @@ export function UploadPanel({
     seasons,
     gewaehlteSaison,
     teamSchema,
+    storagePools,
+    pendingEventUri,
+    setPendingEventUri,
     isZeroStorageDemo,
   } = useVideoAnalysis();
 
@@ -78,8 +89,14 @@ export function UploadPanel({
   const [category, setCategory] = useState<VideoKategorie>('GAME');
   const [eventDate, setEventDate] = useState(new Date().toISOString().slice(0, 10));
   const [season, setSeason] = useState(aktiveSaisonName);
-  const [visibility, setVisibility] = useState<SichtbarkeitsStufe>('STAFF_ONLY');
-  const [shareScope, setShareScope] = useState<ReelShareScope>('TEAM_ONLY');
+  const [visibility, setVisibility] = useState<SichtbarkeitsStufe>(
+    ctx.space ? 'STAFF_ONLY' : 'PRIVATE'
+  );
+  const [shareScope, setShareScope] = useState<ReelShareScope>(
+    ctx.space ? 'SPACE_MEMBERS' : 'PRIVATE_ADMIN'
+  );
+  const [eventUri, setEventUri] = useState<string>('');
+  const [targetNodeId, setTargetNodeId] = useState<string>('');
   const [sidelineFiles, setSidelineFiles] = useState<File[]>([]);
   const [endzoneFiles, setEndzoneFiles] = useState<File[]>([]);
   const [endzoneOffsetMs, setEndzoneOffsetMs] = useState<string>('');
@@ -91,14 +108,50 @@ export function UploadPanel({
   const [fehler, setFehler] = useState<string | null>(null);
   const [laedt, setLaedt] = useState(false);
 
-  const schema = teamSchema ?? erstelleStandardTeamSchema(ctx.team?.id ?? 'team');
+  // Default-Pool initialisieren sobald Pools geladen sind
+  useEffect(() => {
+    if (!targetNodeId && storagePools.length > 0) {
+      const def =
+        storagePools.find((p) => p.isDefault && p.status === 'ACTIVE') ??
+        storagePools.find((p) => p.status === 'ACTIVE');
+      if (def) setTargetNodeId(def.nodeId);
+    }
+  }, [storagePools, targetNodeId]);
+
+  // Event-URI Vorbelegung aus Kalender-Slot oder Query-Parameter übernehmen
+  useEffect(() => {
+    if (pendingEventUri) {
+      setEventUri(pendingEventUri);
+      setPendingEventUri(null);
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get('eventUri')?.trim();
+      if (fromUrl) {
+        setEventUri(fromUrl);
+        return;
+      }
+      try {
+        const fromSession = window.sessionStorage.getItem(PENDING_EVENT_URI_STORAGE_KEY);
+        if (fromSession) {
+          setEventUri(fromSession);
+          window.sessionStorage.removeItem(PENDING_EVENT_URI_STORAGE_KEY);
+        }
+      } catch {
+        // Ignorieren
+      }
+    }
+  }, [pendingEventUri, setPendingEventUri]);
+
+  const schema = teamSchema ?? erstelleStandardTeamSchema(ctx.space?.id ?? `user:${ctx.user.uuid}`);
   const sharingKonfig = useMemo(
     () => bereinigeAnmerkungsKonfig(schema.annotationSharing),
     [schema.annotationSharing]
   );
   const zielgruppenOptionen = useMemo(
-    () => ermittleZielgruppenOptionen(sharingKonfig, ctx.locale),
-    [sharingKonfig, ctx.locale]
+    () => ermittleZielgruppenOptionen(sharingKonfig, ctx.locale, ctx.userTags),
+    [sharingKonfig, ctx.locale, ctx.userTags]
   );
 
   // Virtuelle Ziel-Plays für das Live-CSV-Mapping vor dem Upload (#9)
@@ -135,6 +188,12 @@ export function UploadPanel({
     setLaedt(true);
     try {
       const zielSaison = season.trim() || eventDate.slice(0, 4);
+      const cleanEventUri = eventUri.trim() || null;
+      const gewaehlterPool = targetNodeId.trim() || undefined;
+      const uploadOpts = {
+        ...(gewaehlterPool ? { targetNodeId: gewaehlterPool } : {}),
+        ...(cleanEventUri ? { entityUri: cleanEventUri } : {}),
+      };
       const csvBreakdownMap = new Map<string, PlayBreakdownDaten>(
         (hudlCsvErgebnis?.playPatches ?? [])
           .filter((u) => Boolean(u.playId))
@@ -156,6 +215,8 @@ export function UploadPanel({
           bundle: check.bundle,
           season: zielSaison,
           shareScope,
+          eventUri: cleanEventUri,
+          storageNodeId: gewaehlterPool || undefined,
         });
       } else if (modus === 'CLIP_FILE') {
         if (!title.trim()) throw new Error('Titel des Reels ist erforderlich.');
@@ -168,8 +229,11 @@ export function UploadPanel({
           const sl = sidelineFiles[i];
           const slDauerMs = await ermittleVideoDauerMs(sl, 12000);
           const slPath = `reels/${Date.now()}/sl_${i + 1}_${sl.name}`;
-          const slUploaded = await api.ladeDateiZuStorage(sl, slPath, (p) =>
-            setFortschritt(Math.round(((i + p / 100) / sidelineFiles.length) * 100))
+          const slUploaded = await api.ladeDateiZuStorage(
+            sl,
+            slPath,
+            (p) => setFortschritt(Math.round(((i + p / 100) / sidelineFiles.length) * 100)),
+            uploadOpts
           );
           const sources: Record<
             string,
@@ -197,7 +261,7 @@ export function UploadPanel({
           if (ez) {
             const ezDauerMs = await ermittleVideoDauerMs(ez, slDauerMs);
             const ezPath = `reels/${Date.now()}/ez_${i + 1}_${ez.name}`;
-            const ezUploaded = await api.ladeDateiZuStorage(ez, ezPath);
+            const ezUploaded = await api.ladeDateiZuStorage(ez, ezPath, undefined, uploadOpts);
             sources.ENDZONE = {
               fileName: ez.name,
               s3Key: ezUploaded.key,
@@ -227,6 +291,8 @@ export function UploadPanel({
           season: zielSaison,
           visibility,
           shareScope,
+          eventUri: cleanEventUri,
+          storageNodeId: gewaehlterPool || undefined,
           plays,
           newCustomFields: hudlCsvErgebnis?.newCustomFields,
         });
@@ -235,7 +301,12 @@ export function UploadPanel({
         if (!singleTapeFile) throw new Error('Bitte eine Videodatei auswählen.');
         const tapeDauerMs = await ermittleVideoDauerMs(singleTapeFile, 25000);
         const path = `reels/${Date.now()}/${singleTapeFile.name}`;
-        const uploaded = await api.ladeDateiZuStorage(singleTapeFile, path, setFortschritt);
+        const uploaded = await api.ladeDateiZuStorage(
+          singleTapeFile,
+          path,
+          setFortschritt,
+          uploadOpts
+        );
         const gemappteDaten: PlayBreakdownDaten = csvBreakdownMap.get('upload-play-1') ?? {
           odk: 'O',
           play_number: 1,
@@ -247,6 +318,8 @@ export function UploadPanel({
           season: zielSaison,
           visibility,
           shareScope,
+          eventUri: cleanEventUri,
+          storageNodeId: gewaehlterPool || undefined,
           newCustomFields: hudlCsvErgebnis?.newCustomFields,
           plays: [
             {
@@ -267,10 +340,11 @@ export function UploadPanel({
         });
       }
 
-      const scopeLadeId = ctx.team?.id ?? (ctx.club ? `club:${ctx.club.id}` : `user:${ctx.user.uuid}`);
+      const scopeLadeId = ctx.space?.id ?? `user:${ctx.user.uuid}`;
       await ladeBasisDaten(scopeLadeId, gewaehlteSaison, ctx.user.uuid);
       setTitle('');
       setBundleText('');
+      setEventUri('');
       setSidelineFiles([]);
       setEndzoneFiles([]);
       setSingleTapeFile(null);
@@ -301,8 +375,8 @@ export function UploadPanel({
         <div>
           <h2 className="text-lg font-semibold text-sl-heading">{t('uploadTitle')}</h2>
           <p className="text-xs text-sl-muted">
-            {ctx.team?.name ?? ctx.club?.name ?? ctx.user.vollerName ?? ctx.user.benutzername} ·
-            Einzelclips, durchgehendes Tape oder Sideline-Bundle inkl. optionalem Hudl-CSV-Breakdown
+            {ctx.space?.name ?? ctx.user.vollerName ?? ctx.user.benutzername} · Einzelclips,
+            durchgehendes Tape oder Sideline-Bundle inkl. optionalem Hudl-CSV-Breakdown
           </p>
         </div>
         {!inline && (
@@ -340,6 +414,34 @@ export function UploadPanel({
         ))}
       </div>
 
+      {/* Multi-Pool Speicher-Auswahl (SDK v3.0) — nur sichtbar wenn > 1 Pool im Scope verfügbar */}
+      {storagePools.length > 1 && (
+        <div className="rounded-lg border border-sl-border bg-sl-canvas p-3.5 space-y-1.5">
+          <label className="block space-y-1.5 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-medium text-sl-heading">
+              <HardDrive className="h-3.5 w-3.5 text-sl-accent" aria-hidden="true" />
+              {t('storagePoolSelectLabel')}
+            </span>
+            <select
+              value={targetNodeId}
+              onChange={(e) => setTargetNodeId(e.target.value)}
+              className="w-full rounded-lg border border-sl-border bg-sl-surface px-3 py-2 text-xs text-sl-heading video-tabular focus:border-sl-accent focus:outline-none"
+            >
+              {storagePools.map((pool) => {
+                const istBeschreibbar = pool.status === 'ACTIVE';
+                return (
+                  <option key={pool.nodeId} value={pool.nodeId} disabled={!istBeschreibbar}>
+                    {pool.label} ({pool.status}) · {formatiereSpeicherKurz(pool.availableBytes)}
+                    {pool.isDefault ? ' · Standard' : ''}
+                    {!istBeschreibbar ? ' · Nur Lesen' : ''}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+        </div>
+      )}
+
       {modus !== 'BUNDLE' ? (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -349,7 +451,7 @@ export function UploadPanel({
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="z. B. Week 4 vs. Berlin Rebels"
+                placeholder="z. B. Spieltag 4 vs. Berlin Rebels"
                 className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 text-sm text-sl-heading focus:border-sl-accent focus:outline-none"
               />
             </label>
@@ -392,12 +494,13 @@ export function UploadPanel({
               </select>
             </label>
             <label className="space-y-1 text-xs">
-              <span className="text-sl-muted">Team-Sichtbarkeit</span>
+              <span className="text-sl-muted">Anmerkungs-Sichtbarkeit</span>
               <select
                 value={visibility}
                 onChange={(e) => setVisibility(e.target.value as SichtbarkeitsStufe)}
                 className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 text-sm text-sl-heading focus:border-sl-accent focus:outline-none"
               >
+                <option value="PRIVATE">{t('visibilityPrivate')}</option>
                 {zielgruppenOptionen.map((opt) => (
                   <option key={opt.id} value={opt.id}>
                     {opt.label}
@@ -405,19 +508,32 @@ export function UploadPanel({
                 ))}
               </select>
             </label>
-            <label className="space-y-1 text-xs sm:col-span-2">
-              <span className="text-sl-muted">Initiale Freigabe im Verein</span>
-              <select
-                value={shareScope}
-                onChange={(e) => setShareScope(e.target.value as ReelShareScope)}
-                className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 text-sm text-sl-heading focus:border-sl-accent focus:outline-none"
-              >
-                <option value="TEAM_ONLY">{t('scopeTeamOnly')}</option>
-                <option value="PRIVATE_ADMIN">{t('scopePrivateAdmin')}</option>
-                {(ctx.clubRolle === 'CLUB_ADMIN' || ctx.effektiveTeamRolle === 'TEAM_ADMIN') && (
-                  <option value="CLUB_WIDE">{t('scopeClubWide')} (Lesen)</option>
-                )}
-              </select>
+            {ctx.space && (
+              <label className="space-y-1 text-xs">
+                <span className="text-sl-muted">Freigabe im Space</span>
+                <select
+                  value={shareScope}
+                  onChange={(e) => setShareScope(e.target.value as ReelShareScope)}
+                  className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 text-sm text-sl-heading focus:border-sl-accent focus:outline-none"
+                >
+                  <option value="SPACE_MEMBERS">{t('scopeSpaceMembers')}</option>
+                  <option value="PRIVATE_ADMIN">{t('scopePrivateAdmin')}</option>
+                  <option value="SELECTED_TAGS">{t('scopeSelectedTags')}</option>
+                </select>
+              </label>
+            )}
+            <label className={`space-y-1 text-xs ${ctx.space ? '' : 'sm:col-span-2'}`}>
+              <span className="inline-flex items-center gap-1 text-sl-muted">
+                <Calendar className="h-3 w-3" aria-hidden="true" />
+                Kalender-Termin (optional, Event-URI)
+              </span>
+              <input
+                type="text"
+                value={eventUri}
+                onChange={(e) => setEventUri(e.target.value)}
+                placeholder="sideline://calendar/event/..."
+                className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 font-mono text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
+              />
             </label>
           </div>
 

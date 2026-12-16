@@ -19,6 +19,7 @@ import {
   Pause,
   Pencil,
   Play,
+  RotateCcw,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
@@ -29,15 +30,17 @@ import {
 import { useVideoAnalysis } from '../context/VideoAnalysisContext';
 import { erstelleVideoTranslator } from '../i18n/woerterbuch';
 import {
+  FREIE_ZEICHENFARBEN,
   STANDARD_PRIVATE_FARBE,
   bereinigeAnmerkungsKonfig,
   ermittleZielgruppenOptionen,
+  extrahiereTagAusSichtbarkeit,
   filtereTelestrationElementeFuerBenutzer,
-  findeZielgruppeZuFarbe,
   holeFarbeFuerSichtbarkeit,
   holeLabelFuerSichtbarkeit,
   istAnmerkungFuerBenutzerSichtbar,
   istStaffOderAdminRolle,
+  normalisiereSichtbarkeit,
   sammleFrameAnmerkungsMarker,
   sammlePlayAnmerkungsZaehler,
 } from '../services/annotationVisibility';
@@ -74,9 +77,19 @@ import { BreakdownGrid } from './BreakdownGrid';
 import { BreakdownOverlay } from './BreakdownOverlay';
 import { HudlCsvImportDialog } from './HudlCsvImportDialog';
 import { PlayInspectorSidebar, type InspectorTab } from './PlayInspectorSidebar';
-import { TelestrationCanvas } from './TelestrationCanvas';
+import {
+  MAX_STRICH_STAERKE,
+  MIN_STRICH_STAERKE,
+  STANDARD_STRICH_STAERKE,
+  TelestrationCanvas,
+} from './TelestrationCanvas';
 
-const KLASSISCHE_FARBEN = ['#F59E0B', '#EF4444', '#38BDF8', '#22C55E', '#FFFFFF'];
+const STRICH_PRESETS = [
+  { id: 'thin', labelKey: 'strokeWidthThin' as const, wert: 0.0018, px: 1.5 },
+  { id: 'normal', labelKey: 'strokeWidthDefault' as const, wert: STANDARD_STRICH_STAERKE, px: 2.5 },
+  { id: 'medium', labelKey: 'strokeWidthMedium' as const, wert: 0.0048, px: 4.5 },
+  { id: 'bold', labelKey: 'strokeWidthBold' as const, wert: 0.0072, px: 7 },
+];
 
 const ECKEN_KLASSEN: Record<EckPosition, string> = {
   'top-left': 'top-3 left-3',
@@ -146,7 +159,7 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   const aktiverScope = ermittleAktivenScope(ctx);
   const istUserScope = aktiverScope.type === 'user';
   const istDemo = Boolean(aktivesReel?.isDemo);
-  const istStaffOderAdmin = istUserScope || istStaffOderAdminRolle(ctx.effektiveTeamRolle);
+  const istStaffOderAdmin = istUserScope || istStaffOderAdminRolle(ctx.effectiveRole);
   const effektiveRechte = aktivesReel?.effectivePermissions;
 
   // Granulare Rechte (#13): Breakdown-Verwaltung vs. Private/Geteilte Notizen & Telestration
@@ -170,14 +183,14 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       : istCoachOderAdmin);
   const darfZeichnen = darfPrivatAnnotieren || darfGeteiltAnnotieren;
 
-  const schema = teamSchema ?? erstelleStandardTeamSchema(ctx.team?.id ?? `user:${ctx.user.uuid}`);
+  const schema = teamSchema ?? erstelleStandardTeamSchema(ctx.space?.id ?? `user:${ctx.user.uuid}`);
   const sharingKonfig = useMemo(
     () => bereinigeAnmerkungsKonfig(schema.annotationSharing),
     [schema.annotationSharing]
   );
   const zielgruppenOptionen = useMemo(
-    () => ermittleZielgruppenOptionen(sharingKonfig, ctx.locale),
-    [sharingKonfig, ctx.locale]
+    () => ermittleZielgruppenOptionen(sharingKonfig, ctx.locale, ctx.userTags),
+    [sharingKonfig, ctx.locale, ctx.userTags]
   );
   const hotkeys = useMemo(
     () => bereinigeHotkeyBelegung(userPrefs?.hotkeys),
@@ -204,11 +217,9 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   const [aktiveZielgruppe, setAktiveZielgruppe] = useState<SichtbarkeitsStufe>(
     darfGeteiltAnnotieren ? 'ALL_MEMBERS' : 'PRIVATE'
   );
-  const [farbe, setFarbe] = useState<string>(
-    darfGeteiltAnnotieren
-      ? holeFarbeFuerSichtbarkeit(sharingKonfig, 'ALL_MEMBERS')
-      : STANDARD_PRIVATE_FARBE
-  );
+  const [farbe, setFarbe] = useState<string>(FREIE_ZEICHENFARBEN[0].hex);
+  const [strichStaerke, setStrichStaerke] = useState<number>(STANDARD_STRICH_STAERKE);
+  const [strichStaerkeOffen, setStrichStaerkeOffen] = useState(false);
   const [selectedElId, setSelectedElId] = useState<string | null>(null);
   const [zeichenBarSichtbar, setZeichenBarSichtbar] = useState(true);
   const [inspectorOffen, setInspectorOffen] = useState(true);
@@ -229,17 +240,23 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     if (!darfGeteiltAnnotieren) {
       setAktiveZielgruppe('PRIVATE');
       setNotizZielgruppe('PRIVATE');
-      setFarbe(STANDARD_PRIVATE_FARBE);
     }
   }, [darfGeteiltAnnotieren]);
 
-  useEffect(() => {
-    if (aktiveZielgruppe === 'PRIVATE') {
-      setFarbe(STANDARD_PRIVATE_FARBE);
-    } else if (sharingKonfig.enabled) {
-      setFarbe(holeFarbeFuerSichtbarkeit(sharingKonfig, aktiveZielgruppe));
+  const handleZielgruppeImDockWechseln = (naechste: SichtbarkeitsStufe) => {
+    setAktiveZielgruppe(naechste);
+    setNotizZielgruppe(naechste);
+    // Optionales Farb-Preset nur übernehmen, falls im Space explizit für diesen Tag hinterlegt
+    const tag = extrahiereTagAusSichtbarkeit(naechste);
+    if (tag) {
+      const eintrag = sharingKonfig.groupColors.find(
+        (g) => g.group.toLowerCase() === tag.toLowerCase()
+      );
+      if (eintrag?.color) {
+        setFarbe(eintrag.color);
+      }
     }
-  }, [sharingKonfig, aktiveZielgruppe]);
+  };
 
   const aktivesPlay = useMemo(
     () => sichtbarePlays.find((p) => p.id === aktivesPlayId) ?? sichtbarePlays[0] ?? null,
@@ -318,16 +335,14 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       .map((tel) => {
         let filtered = filtereTelestrationElementeFuerBenutzer(
           tel.elements,
-          ctx.effektiveTeamRolle,
-          ctx.userGroups,
+          ctx.effectiveRole,
+          ctx.userTags,
           sharingKonfig.enabled,
           ctx.user.uuid
         );
-        if (istStaffOderAdmin && sharingKonfig.enabled && coachFilterGruppe !== 'ALL') {
+        if (coachFilterGruppe !== 'ALL') {
           filtered = filtered.filter(
-            (el) =>
-              (el.visibility ?? findeZielgruppeZuFarbe(sharingKonfig, el.color)) ===
-              coachFilterGruppe
+            (el) => normalisiereSichtbarkeit(el.visibility) === coachFilterGruppe
           );
         }
         return { ...tel, elements: filtered };
@@ -335,11 +350,10 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       .filter((tel) => tel.elements.length > 0);
   }, [
     telestrations,
-    ctx.effektiveTeamRolle,
-    ctx.userGroups,
+    ctx.effectiveRole,
+    ctx.userTags,
     ctx.user.uuid,
-    sharingKonfig,
-    istStaffOderAdmin,
+    sharingKonfig.enabled,
     coachFilterGruppe,
   ]);
 
@@ -350,8 +364,8 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       if (
         !istAnmerkungFuerBenutzerSichtbar(
           n.visibility,
-          ctx.effektiveTeamRolle,
-          ctx.userGroups,
+          ctx.effectiveRole,
+          ctx.userTags,
           sharingKonfig.enabled,
           n.authorUuid,
           ctx.user.uuid
@@ -359,16 +373,16 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       ) {
         return false;
       }
-      if (istStaffOderAdmin && sharingKonfig.enabled && coachFilterGruppe !== 'ALL') {
-        return (n.visibility ?? 'ALL_MEMBERS') === coachFilterGruppe;
+      if (coachFilterGruppe !== 'ALL') {
+        return normalisiereSichtbarkeit(n.visibility) === coachFilterGruppe;
       }
       return true;
     });
   }, [
     notizen,
     istStaffOderAdmin,
-    ctx.effektiveTeamRolle,
-    ctx.userGroups,
+    ctx.effectiveRole,
+    ctx.userTags,
     ctx.user.uuid,
     sharingKonfig.enabled,
     coachFilterGruppe,
@@ -656,10 +670,9 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
           (el) => el.visibility === 'PRIVATE' && el.authorUuid === ctx.user.uuid
         );
         gesamtElemente = [...geschuetzt, ...eigenePrivat];
-      } else if (sharingKonfig.enabled && coachFilterGruppe !== 'ALL') {
+      } else if (coachFilterGruppe !== 'ALL') {
         const ausgeblendete = roheFrameTelestration.elements.filter(
-          (el) =>
-            (el.visibility ?? findeZielgruppeZuFarbe(sharingKonfig, el.color)) !== coachFilterGruppe
+          (el) => normalisiereSichtbarkeit(el.visibility) !== coachFilterGruppe
         );
         gesamtElemente = [...ausgeblendete, ...bereinigteEingabe];
       }
@@ -907,8 +920,6 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   const vorherigesPlay =
     aktivesPlayIndex > 0 ? sichtbarePlays[aktivesPlayIndex - 1] : undefined;
 
-  const aktiveZielgruppenInfo = zielgruppenOptionen.find((g) => g.id === aktiveZielgruppe);
-
   return (
     <section className="space-y-4">
       {/* Kompakte Workspace-Aktionsleiste (angelehnt an SidelineOS Editor-Layout) */}
@@ -986,23 +997,22 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             })}
           </div>
 
-          {istStaffOderAdmin && sharingKonfig.enabled && (
-            <select
-              aria-label="Anmerkungen nach Zielgruppe filtern"
-              value={coachFilterGruppe}
-              onChange={(e) =>
-                setCoachFilterGruppe(e.target.value as 'ALL' | SichtbarkeitsStufe)
-              }
-              className="h-8 rounded-lg border border-sl-border bg-sl-canvas px-2.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
-            >
-              <option value="ALL">Alle Gruppen</option>
-              {zielgruppenOptionen.map((g) => (
-                <option key={g.id} value={g.id}>
-                  Nur {g.label}
-                </option>
-              ))}
-            </select>
-          )}
+          <select
+            aria-label="Anmerkungen nach Sichtbarkeit filtern"
+            value={coachFilterGruppe}
+            onChange={(e) =>
+              setCoachFilterGruppe(e.target.value as 'ALL' | SichtbarkeitsStufe)
+            }
+            className="h-8 rounded-lg border border-sl-border bg-sl-canvas px-2.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+          >
+            <option value="ALL">Alle Anmerkungen</option>
+            <option value="PRIVATE">Nur Privat</option>
+            {zielgruppenOptionen.map((g) => (
+              <option key={g.id} value={g.id}>
+                Nur {g.label}
+              </option>
+            ))}
+          </select>
 
           {istCoachOderAdmin && (
             <button
@@ -1229,19 +1239,16 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                   </div>
                 )}
 
-                {/* Vektor-Canvas mit fester, einheitlicher Strichstärke */}
+                {/* Vektor-Canvas mit individueller Strichstärke (Issue #15) und entkoppelter Sichtbarkeit */}
                 <TelestrationCanvas
                   elements={frameTelestration?.elements ?? []}
                   werkzeug={darfZeichnen ? werkzeug : 'select'}
                   farbe={farbe}
+                  strokeWidth={strichStaerke}
                   visibility={
                     !darfGeteiltAnnotieren
                       ? 'PRIVATE'
-                      : aktiveZielgruppe === 'PRIVATE'
-                        ? 'PRIVATE'
-                        : sharingKonfig.enabled
-                          ? aktiveZielgruppe
-                          : 'ALL_MEMBERS'
+                      : aktiveZielgruppe
                   }
                   authorUuid={ctx.user.uuid}
                   authorName={ctx.user.vollerName}
@@ -1411,7 +1418,7 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                     play={aktivesPlay}
                     vorherigesPlay={vorherigesPlay}
                     schema={schema}
-                    teamRolle={ctx.effektiveTeamRolle}
+                    teamRolle={ctx.effectiveRole}
                     readOnly={!istCoachOderAdmin}
                     erlaubteSpalten={aktivesReel.allowedFields}
                     hotkeyLabel={formatiereHotkeyAnzeige(hotkeys.toggleBreakdownOverlay)}
@@ -1421,7 +1428,7 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                   />
                 )}
 
-                {/* Schwebendes Zeichen-Dock am unteren Bühnenrand (ohne Strichstärken-Regler) */}
+                {/* Schwebendes Zeichen-Dock am unteren Bühnenrand inkl. ausklappbarer Strichstärke (#15) & entkoppelter Sichtbarkeit (#11) */}
                 {darfZeichnen && zeichenBarSichtbar && (
                   <div
                     role="toolbar"
@@ -1463,6 +1470,104 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
 
                     <span className="mx-1 h-5 w-px bg-sl-border" aria-hidden="true" />
 
+                    {/* Issue #15: Ausklappbares Strichstärken-Popover oberhalb des Docks */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        title={t('strokeWidthLabel')}
+                        aria-label={t('strokeWidthLabel')}
+                        aria-expanded={strichStaerkeOffen}
+                        onClick={() => setStrichStaerkeOffen((v) => !v)}
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition-colors ${
+                          strichStaerkeOffen || Math.abs(strichStaerke - STANDARD_STRICH_STAERKE) > 0.0001
+                            ? 'border-sl-accent/70 bg-sl-accent/12 text-sl-heading'
+                            : 'border-transparent text-sl-primary hover:bg-sl-elevated hover:text-sl-heading'
+                        }`}
+                      >
+                        <span
+                          className="block w-4 rounded-full"
+                          style={{
+                            height: `${Math.max(1.5, Math.min(7, Math.round((strichStaerke / STANDARD_STRICH_STAERKE) * 2.5)))}px`,
+                            backgroundColor: farbe,
+                          }}
+                          aria-hidden="true"
+                        />
+                        <span className="font-mono text-[10px] text-sl-muted video-tabular">
+                          {Math.round((strichStaerke / MIN_STRICH_STAERKE) * 10) / 10}×
+                        </span>
+                      </button>
+
+                      {strichStaerkeOffen && (
+                        <div
+                          role="dialog"
+                          aria-label={t('strokeWidthLabel')}
+                          className="absolute bottom-full left-1/2 z-30 mb-2 w-60 -translate-x-1/2 rounded-xl border border-sl-border bg-sl-surface p-3 shadow-xl"
+                        >
+                          <div className="mb-2 flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-sl-heading">
+                              {t('strokeWidthLabel')}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setStrichStaerke(STANDARD_STRICH_STAERKE)}
+                              disabled={Math.abs(strichStaerke - STANDARD_STRICH_STAERKE) < 0.0001}
+                              className="inline-flex items-center gap-1 rounded-md border border-sl-border bg-sl-canvas px-2 py-0.5 text-[11px] text-sl-muted hover:text-sl-heading disabled:opacity-40"
+                            >
+                              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                              <span>{t('strokeWidthReset')}</span>
+                            </button>
+                          </div>
+
+                          {/* Live-Vorschau der gewählten Linie */}
+                          <div className="mb-2.5 flex h-7 items-center justify-center rounded-lg border border-sl-border bg-[#07090C] px-3">
+                            <span
+                              className="block w-full rounded-full transition-all"
+                              style={{
+                                height: `${Math.max(1.5, Math.min(10, (strichStaerke / STANDARD_STRICH_STAERKE) * 3))}px`,
+                                backgroundColor: farbe,
+                              }}
+                            />
+                          </div>
+
+                          <input
+                            type="range"
+                            aria-label={t('strokeWidthLabel')}
+                            min={MIN_STRICH_STAERKE}
+                            max={MAX_STRICH_STAERKE}
+                            step={0.0004}
+                            value={strichStaerke}
+                            onChange={(e) => setStrichStaerke(Number(e.target.value))}
+                            className="mb-2.5 h-1.5 w-full accent-sl-accent"
+                          />
+
+                          <div className="grid grid-cols-4 gap-1">
+                            {STRICH_PRESETS.map((preset) => {
+                              const aktiv = Math.abs(strichStaerke - preset.wert) < 0.0002;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() => setStrichStaerke(preset.wert)}
+                                  className={`flex flex-col items-center justify-center gap-1 rounded-md border px-1.5 py-1.5 text-[10px] font-medium transition-colors ${
+                                    aktiv
+                                      ? 'border-sl-accent bg-sl-accent/15 text-sl-accent'
+                                      : 'border-sl-border bg-sl-canvas text-sl-muted hover:text-sl-heading'
+                                  }`}
+                                >
+                                  <span
+                                    className="block w-5 rounded-full bg-current"
+                                    style={{ height: `${preset.px}px` }}
+                                    aria-hidden="true"
+                                  />
+                                  <span>{t(preset.labelKey)}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     <button
                       type="button"
                       title="Letztes Element rückgängig"
@@ -1497,79 +1602,58 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
 
                     <span className="mx-1 h-5 w-px bg-sl-border" aria-hidden="true" />
 
-                    {/* Kompakte runde Farb-/Zielgruppenpunkte inkl. Privat-Modus */}
-                    <div className="flex items-center gap-1.5 px-1">
-                      <button
-                        type="button"
-                        title="Privat (nur für mich)"
-                        aria-label="Privat (nur für mich)"
-                        aria-pressed={aktiveZielgruppe === 'PRIVATE'}
-                        onClick={() => {
-                          setAktiveZielgruppe('PRIVATE');
-                          setNotizZielgruppe('PRIVATE');
-                          setFarbe(STANDARD_PRIVATE_FARBE);
-                        }}
-                        className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors ${
-                          aktiveZielgruppe === 'PRIVATE'
-                            ? 'border-sl-accent bg-sl-accent/15 text-sl-accent'
-                            : 'border-sl-border bg-sl-canvas text-sl-muted hover:text-sl-primary'
-                        }`}
-                      >
-                        <Lock className="h-3 w-3" aria-hidden="true" />
-                        <span>Privat</span>
-                      </button>
-                      {darfGeteiltAnnotieren &&
-                        (sharingKonfig.enabled
-                          ? zielgruppenOptionen.map((gruppe) => {
-                              const aktiv = aktiveZielgruppe === gruppe.id;
-                              return (
-                                <button
-                                  key={gruppe.id}
-                                  type="button"
-                                  title={`Zielgruppe: ${gruppe.label}`}
-                                  aria-label={`Zielgruppe ${gruppe.label}`}
-                                  aria-pressed={aktiv}
-                                  onClick={() => {
-                                    setAktiveZielgruppe(gruppe.id);
-                                    setNotizZielgruppe(gruppe.id);
-                                    setFarbe(gruppe.color);
-                                  }}
-                                  className={`h-5 w-5 rounded-full border transition-transform ${
-                                    aktiv
-                                      ? 'scale-110 border-sl-heading ring-2 ring-sl-accent/70 ring-offset-1 ring-offset-sl-surface'
-                                      : 'border-sl-border-strong hover:scale-105'
-                                  }`}
-                                  style={{ backgroundColor: gruppe.color }}
-                                />
-                              );
-                            })
-                          : KLASSISCHE_FARBEN.map((c) => {
-                              const aktiv = aktiveZielgruppe !== 'PRIVATE' && farbe === c;
-                              return (
-                                <button
-                                  key={c}
-                                  type="button"
-                                  aria-label={`Farbe ${c}`}
-                                  aria-pressed={aktiv}
-                                  onClick={() => {
-                                    setAktiveZielgruppe('ALL_MEMBERS');
-                                    setFarbe(c);
-                                  }}
-                                  className={`h-5 w-5 rounded-full border transition-transform ${
-                                    aktiv
-                                      ? 'scale-110 border-sl-heading ring-2 ring-sl-accent/70 ring-offset-1 ring-offset-sl-surface'
-                                      : 'border-sl-border-strong hover:scale-105'
-                                  }`}
-                                  style={{ backgroundColor: c }}
-                                />
-                              );
-                            }))}
-                      {darfGeteiltAnnotieren && sharingKonfig.enabled && aktiveZielgruppenInfo && aktiveZielgruppe !== 'PRIVATE' && (
-                        <span className="ml-1 hidden text-[11px] font-medium text-sl-muted sm:inline whitespace-nowrap">
-                          {aktiveZielgruppenInfo.kurz}
-                        </span>
-                      )}
+                    {/* Freie Zeichenfarben (entkoppelt von der Sichtbarkeit) */}
+                    <div className="flex items-center gap-1 px-0.5" aria-label={t('drawingColorLabel')}>
+                      {FREIE_ZEICHENFARBEN.map((c) => {
+                        const aktiv = farbe.toUpperCase() === c.hex.toUpperCase();
+                        const farbLabel = ctx.locale === 'en' ? c.labelEn : c.labelDe;
+                        return (
+                          <button
+                            key={c.hex}
+                            type="button"
+                            aria-label={`${t('drawingColorLabel')} ${farbLabel}`}
+                            title={farbLabel}
+                            aria-pressed={aktiv}
+                            onClick={() => setFarbe(c.hex)}
+                            className={`h-5 w-5 rounded-full border transition-transform ${
+                              aktiv
+                                ? 'scale-110 border-sl-heading ring-2 ring-sl-accent/70 ring-offset-1 ring-offset-sl-surface'
+                                : 'border-sl-border-strong hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: c.hex }}
+                          />
+                        );
+                      })}
                     </div>
+
+                    <span className="mx-1 h-5 w-px bg-sl-border" aria-hidden="true" />
+
+                    {/* Explizite Sichtbarkeitswahl für neue Zeichnungen */}
+                    {darfGeteiltAnnotieren ? (
+                      <select
+                        aria-label={t('drawingVisibilityLabel')}
+                        title={t('drawingVisibilityLabel')}
+                        value={aktiveZielgruppe}
+                        onChange={(e) =>
+                          handleZielgruppeImDockWechseln(e.target.value as SichtbarkeitsStufe)
+                        }
+                        className="h-7 rounded-md border border-sl-border bg-sl-canvas px-2 text-[11px] font-medium text-sl-heading focus:border-sl-accent focus:outline-none"
+                      >
+                        {darfPrivatAnnotieren && (
+                          <option value="PRIVATE">{t('visibilityPrivate')}</option>
+                        )}
+                        {zielgruppenOptionen.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.kurz}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="inline-flex h-7 items-center gap-1 rounded-md border border-sl-border bg-sl-canvas px-2 text-[11px] font-medium text-sl-muted">
+                        <Lock className="h-3 w-3 text-sl-accent" aria-hidden="true" />
+                        <span>Privat</span>
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -1718,7 +1802,7 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             plays={sichtbarePlays}
             aktivesPlayId={aktivesPlay.id}
             schema={schema}
-            teamRolle={ctx.effektiveTeamRolle}
+            teamRolle={ctx.effectiveRole}
             readOnly={!istCoachOderAdmin}
             erlaubteSpalten={aktivesReel.allowedFields}
             anmerkungenProPlay={playAnmerkungen}
@@ -1773,7 +1857,7 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             aktuellerFrame={aktuellerFrame}
             aktuelleMs={aktuelleMs}
             schema={schema}
-            teamRolle={ctx.effektiveTeamRolle}
+            teamRolle={ctx.effectiveRole}
             viewerUuid={ctx.user.uuid}
             readOnly={!istCoachOderAdmin}
             canAnnotatePrivate={darfPrivatAnnotieren}
@@ -1784,6 +1868,8 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             locale={ctx.locale}
             playNotizen={playNotizen}
             timelineMarker={timelineMarker}
+            noteFilter={coachFilterGruppe}
+            onNoteFilterChange={setCoachFilterGruppe}
             notizEntwurfText={notizEntwurfText}
             notizZielgruppe={notizZielgruppe}
             notizEcke={notizEcke}

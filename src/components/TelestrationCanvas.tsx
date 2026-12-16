@@ -10,6 +10,7 @@ interface TelestrationCanvasProps {
   elements: TelestrationElement[];
   werkzeug: TelestrationWerkzeug;
   farbe: string;
+  strokeWidth?: number;
   visibility?: SichtbarkeitsStufe;
   authorUuid?: string;
   authorName?: string;
@@ -27,7 +28,9 @@ type DragZustand =
   | { typ: 'linie_start'; id: string }
   | { typ: 'linie_ende'; id: string };
 
-const STANDARD_STRICH_STAERKE = 0.0028;
+export const STANDARD_STRICH_STAERKE = 0.0028;
+export const MIN_STRICH_STAERKE = 0.0014;
+export const MAX_STRICH_STAERKE = 0.0084;
 
 function istLinienElement(
   el: TelestrationElement
@@ -106,6 +109,7 @@ export function TelestrationCanvas({
   elements,
   werkzeug,
   farbe,
+  strokeWidth = STANDARD_STRICH_STAERKE,
   visibility,
   authorUuid,
   authorName,
@@ -188,10 +192,14 @@ export function TelestrationCanvas({
     }
 
     const id = `el-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const aktiveStaerke = Math.max(
+      MIN_STRICH_STAERKE,
+      Math.min(MAX_STRICH_STAERKE, Number.isFinite(strokeWidth) ? strokeWidth : STANDARD_STRICH_STAERKE)
+    );
     const basisMeta = {
       id,
       color: farbe,
-      strokeWidth: STANDARD_STRICH_STAERKE,
+      strokeWidth: aktiveStaerke,
       ...(visibility ? { visibility } : {}),
       ...(authorUuid ? { authorUuid } : {}),
       ...(authorName ? { authorName } : {}),
@@ -416,8 +424,12 @@ export function TelestrationCanvas({
         {elements.map((el) => {
           if (el.type === 'text') return null;
           const istSelektiert = el.id === selectedId && !readOnly;
-          // Feste, einheitliche Strichstärke (ohne variable Dicke)
-          const strokePx = Math.max(2, Math.min(3.6, STANDARD_STRICH_STAERKE * minDim * 1.05));
+          // Individuelle Strichstärke pro Element (Issue #15), Fallback auf Standardwert
+          const normStaerke =
+            typeof el.strokeWidth === 'number' && el.strokeWidth > 0
+              ? el.strokeWidth
+              : STANDARD_STRICH_STAERKE;
+          const strokePx = Math.max(1.5, Math.min(12, normStaerke * minDim * 1.15));
 
           if (el.type === 'freehand') {
             const d = el.points

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { PluginSettingsPanelProps, TeamRolle } from '@sidelineos/plugin-sdk';
+import type { PluginSettingsPanelProps, SpaceRolle } from '@sidelineos/plugin-sdk';
 import {
   Calendar,
   Check,
@@ -241,15 +241,15 @@ function VideoAccountSettingsPanel({ props }: { props: PluginSettingsPanelProps 
   );
 }
 
-function VideoClubSettingsPanel({ props }: { props: PluginSettingsPanelProps }) {
+function VideoSpaceSettingsPanel({ props }: { props: PluginSettingsPanelProps }) {
   const t = erstelleVideoTranslator(props.locale);
   const api = useMemo(() => erstelleVideoApi(props.apiFetch), [props.apiFetch]);
-  const teamId = props.team?.id ?? props.club?.id ?? 'team';
-  // Im Club-/Team-Settings-Kontext sind Club-/Team-Admins schreibberechtigt
-  const effektiveRolle: TeamRolle = 'TEAM_ADMIN';
+  const spaceId = props.space?.id ?? `user:${props.user.uuid}`;
+  // Im Space-Settings-Kontext sind Space-Admins schreibberechtigt
+  const effektiveRolle: SpaceRolle = 'SPACE_ADMIN';
 
   const [schema, setSchema] = useState<TeamTaggingSchema>(() => ({
-    ...erstelleStandardTeamSchema(teamId),
+    ...erstelleStandardTeamSchema(spaceId),
     annotationSharing: bereinigeAnmerkungsKonfig(null),
   }));
   const [seasons, setSeasons] = useState<PluginSaisonEintrag[]>([]);
@@ -364,7 +364,7 @@ function VideoClubSettingsPanel({ props }: { props: PluginSettingsPanelProps }) 
         />
       </div>
 
-      {/* Dynamische userGroups-Farben für Kommentare & Einzeichnungen (SDK v2.0 / #2) */}
+      {/* Optionale Space-Tag-Farben für Markierungen & Filter (SDK v3.0 userTags — Zeichenfarbe bleibt frei wählbar) */}
       <div className="rounded-xl border border-sl-border bg-sl-surface p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -374,8 +374,8 @@ function VideoClubSettingsPanel({ props }: { props: PluginSettingsPanelProps }) 
                 {t('annotationSharingTitle')}
               </h2>
               <p className="text-xs text-sl-muted">
-                Ordne Staff, allen Mitgliedern sowie beliebigen Team-Gruppen (SDK v2.0 userGroups)
-                eigene Zeichen- und Notizfarben zu.
+                Sichtbarkeit und Zeichenfarbe sind im Film Room entkoppelt. Hier kannst du optional
+                Kennfarben für Space-Tags (SDK v3.0 userTags) hinterlegen.
               </p>
             </div>
           </div>
@@ -393,7 +393,7 @@ function VideoClubSettingsPanel({ props }: { props: PluginSettingsPanelProps }) 
             className="inline-flex items-center gap-1.5 rounded-md border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-muted hover:border-sl-accent hover:text-sl-heading whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            Standardfarben
+            Zurücksetzen
           </button>
         </div>
 
@@ -411,13 +411,14 @@ function VideoClubSettingsPanel({ props }: { props: PluginSettingsPanelProps }) 
           />
           <span>
             <strong className="font-semibold text-sl-heading">
-              Zielgerichtetes Gruppen-Farb-Sharing aktivieren
+              Zielgerichtete Tag-Sichtbarkeit im Space aktivieren
             </strong>{' '}
-            – Mitglieder sehen nur Anmerkungen für ihre freigegebenen Gruppen (userGroups).
+            – Mitglieder sehen zusätzlich zu „Alle Mitglieder“ nur Anmerkungen für ihre zugewiesenen
+            Space-Tags (userTags).
           </span>
         </label>
 
-        {/* Basis-Farben: Staff & Alle */}
+        {/* Basis-Kennfarben: Staff & Alle */}
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <div className="flex items-center justify-between gap-3 rounded-lg border border-sl-border bg-sl-canvas px-3.5 py-2.5">
             <div>
@@ -464,69 +465,76 @@ function VideoClubSettingsPanel({ props }: { props: PluginSettingsPanelProps }) 
           </div>
         </div>
 
-        {/* Dynamische Gruppen */}
+        {/* Dynamische Space-Tags */}
         <div className="space-y-2">
           <div className="text-xs font-semibold text-sl-heading">
-            Dynamische Zielgruppen (userGroups)
+            Space-Tags (sportartagnostische Zielgruppen)
           </div>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {sharingKonfig.groupColors.map((eintrag) => (
-              <div
-                key={eintrag.group}
-                className="flex items-center justify-between gap-2 rounded-lg border border-sl-border bg-sl-canvas px-3.5 py-2.5"
-              >
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-sl-heading">
-                    {eintrag.label || eintrag.group}
+          {sharingKonfig.groupColors.length === 0 ? (
+            <p className="text-xs text-sl-muted">
+              Noch keine Space-Tags hinterlegt. Füge beliebige Tags (z. B. Angriff, Torhüter,
+              Sprint, Guard) hinzu, um Notizen und Zeichnungen gezielt zu adressieren.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {sharingKonfig.groupColors.map((eintrag) => (
+                <div
+                  key={eintrag.group}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-sl-border bg-sl-canvas px-3.5 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-sl-heading">
+                      {eintrag.label || eintrag.group}
+                    </div>
+                    <div className="font-mono text-[11px] text-sl-muted video-tabular">
+                      {eintrag.color}
+                    </div>
                   </div>
-                  <div className="font-mono text-[11px] text-sl-muted video-tabular">
-                    {eintrag.color}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="color"
+                      aria-label={`Kennfarbe für Tag ${eintrag.group}`}
+                      disabled={!sharingKonfig.enabled}
+                      value={eintrag.color}
+                      onChange={(e) =>
+                        void speichereSharingKonfig({
+                          ...sharingKonfig,
+                          groupColors: sharingKonfig.groupColors.map((g) =>
+                            g.group === eintrag.group
+                              ? { ...g, color: e.target.value.toUpperCase() }
+                              : g
+                          ),
+                        })
+                      }
+                      className="h-7 w-9 cursor-pointer rounded border border-sl-border bg-transparent p-0.5 disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      title={`Tag ${eintrag.group} entfernen`}
+                      onClick={() =>
+                        void speichereSharingKonfig({
+                          ...sharingKonfig,
+                          groupColors: sharingKonfig.groupColors.filter(
+                            (g) => g.group !== eintrag.group
+                          ),
+                        })
+                      }
+                      className="rounded p-1 text-sl-muted hover:text-sl-danger-text"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <input
-                    type="color"
-                    aria-label={`Farbe für Gruppe ${eintrag.group}`}
-                    disabled={!sharingKonfig.enabled}
-                    value={eintrag.color}
-                    onChange={(e) =>
-                      void speichereSharingKonfig({
-                        ...sharingKonfig,
-                        groupColors: sharingKonfig.groupColors.map((g) =>
-                          g.group === eintrag.group
-                            ? { ...g, color: e.target.value.toUpperCase() }
-                            : g
-                        ),
-                      })
-                    }
-                    className="h-7 w-9 cursor-pointer rounded border border-sl-border bg-transparent p-0.5 disabled:opacity-50"
-                  />
-                  <button
-                    type="button"
-                    title={`Gruppe ${eintrag.group} entfernen`}
-                    onClick={() =>
-                      void speichereSharingKonfig({
-                        ...sharingKonfig,
-                        groupColors: sharingKonfig.groupColors.filter(
-                          (g) => g.group !== eintrag.group
-                        ),
-                      })
-                    }
-                    className="rounded p-1 text-sl-muted hover:text-sl-danger-text"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2 pt-2">
             <input
               type="text"
               value={neueGruppeName}
               onChange={(e) => setNeueGruppeName(e.target.value)}
-              placeholder="Neue Gruppe (z. B. Angriff, Torhüter, Offense)"
+              placeholder="Neues Space-Tag (z. B. Angriff, Torhüter, Sprint)"
               className="flex-1 min-w-[200px] rounded-md border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
             />
             <input
@@ -541,7 +549,7 @@ function VideoClubSettingsPanel({ props }: { props: PluginSettingsPanelProps }) 
               className="inline-flex items-center gap-1 rounded-md bg-sl-accent px-3 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Gruppe hinzufügen
+              Tag hinzufügen
             </button>
           </div>
         </div>
@@ -616,7 +624,7 @@ function VideoClubSettingsPanel({ props }: { props: PluginSettingsPanelProps }) 
 
 function VideoSystemSettingsPanel({ props }: { props: PluginSettingsPanelProps }) {
   const t = erstelleVideoTranslator(props.locale);
-  const quota = props.club?.speicher;
+  const quota = props.space?.speicher;
 
   return (
     <section id="modul-video-s3-cleanup" className="sideline-video-root">
@@ -626,23 +634,24 @@ function VideoSystemSettingsPanel({ props }: { props: PluginSettingsPanelProps }
           <h2 className="text-base font-semibold text-sl-heading">{t('settingsSysadminTitle')}</h2>
         </div>
         <p className="text-xs text-sl-muted">
-          SDK v2.0 Storage-Isolation mit Zero-Copy-Referenzzähler und Vereins-Speicherlimit.
+          SDK v3.0 Multi-Pool-Storage-Ökosystem mit 2-Ebenen-Migration (In-Scope-Tiering und
+          Cross-Scope-Kopie) sowie Zero-Copy-Referenzzähler.
         </p>
         <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
           <div className="rounded-lg border border-sl-border bg-sl-canvas px-3 py-2.5">
             <dt className="text-sl-muted">Plugin Storage-Präfix</dt>
             <dd className="mt-0.5 font-mono text-sl-heading">
-              clubs/&lt;clubId&gt;/video/
+              spaces/&lt;spaceId&gt;/video/
             </dd>
           </div>
           <div className="rounded-lg border border-sl-border bg-sl-canvas px-3 py-2.5">
-            <dt className="text-sl-muted">Aktuelles Vereins-Quota</dt>
+            <dt className="text-sl-muted">Aktuelles Space-Quota</dt>
             <dd className="mt-0.5 font-mono text-sl-heading video-tabular">
               {quota
                 ? `${formatiereBytes(quota.usedBytes)} / ${
                     quota.quotaBytes ? formatiereBytes(quota.quotaBytes) : 'Unbegrenzt'
                   }`
-                : 'Vom Host verwaltet (HTTP 413 bei Überschreitung)'}
+                : 'Vom Host & Pool-Routing verwaltet (HTTP 413 bei Überschreitung)'}
             </dd>
           </div>
         </dl>
@@ -652,7 +661,7 @@ function VideoSystemSettingsPanel({ props }: { props: PluginSettingsPanelProps }
 }
 
 /**
- * Einheitliches SDK v2.0 SettingsPanel mit Dispatching nach `target` ('account' | 'club' | 'system').
+ * Einheitliches SDK v3.0 SettingsPanel mit Dispatching nach `target` ('account' | 'space' | 'system').
  */
 export function VideoSettingsPanel(props: PluginSettingsPanelProps) {
   if (props.target === 'account' || props.panelId === 'video-hotkeys') {
@@ -661,5 +670,5 @@ export function VideoSettingsPanel(props: PluginSettingsPanelProps) {
   if (props.target === 'system' || props.panelId === 'video-storage') {
     return <VideoSystemSettingsPanel props={props} />;
   }
-  return <VideoClubSettingsPanel props={props} />;
+  return <VideoSpaceSettingsPanel props={props} />;
 }

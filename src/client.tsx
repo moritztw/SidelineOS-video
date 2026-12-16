@@ -5,10 +5,11 @@ import {
   type PluginManifest,
   type UnterstuetzteSprache,
 } from '@sidelineos/plugin-sdk';
-import { Archive } from 'lucide-react';
+import { Archive, Eye, Lock } from 'lucide-react';
 import manifest from '../plugin.json';
 import { ClubVideoManagementView } from './components/ClubVideoManagementView';
 import { DashboardView } from './components/DashboardView';
+import { EventVideoSlot } from './components/EventVideoSlot';
 import { FilmRoomView } from './components/FilmRoomView';
 import { PublicShareView } from './components/PublicShareView';
 import { SmartPlaylistView } from './components/SmartPlaylistView';
@@ -30,19 +31,15 @@ function VideoMainShell({ ctx }: { ctx: PluginLaufzeitKontext }) {
 
   const aktiverScope = ermittleAktivenScope(ctx);
   const istUserScope = aktiverScope.type === 'user';
-  const istStaffOderAdmin = istUserScope || istStaffOderAdminRolle(ctx.effektiveTeamRolle);
+  const istStaffOderAdmin = istUserScope || istStaffOderAdminRolle(ctx.effectiveRole);
   const scopeLadeId =
-    aktiverScope.type === 'team'
-      ? aktiverScope.id
-      : aktiverScope.type === 'club'
-        ? `club:${aktiverScope.id}`
-        : `user:${aktiverScope.id}`;
+    aktiverScope.type === 'space' ? aktiverScope.id : `user:${aktiverScope.id}`;
 
   useEffect(() => {
     void ladeBasisDaten(scopeLadeId, gewaehlteSaison, ctx.user.uuid);
   }, [scopeLadeId, gewaehlteSaison, ctx.user.uuid, ladeBasisDaten]);
 
-  // entityRoutes Deep-Link (z.B. sideline://video-analysis/reel/<id> -> film-room?reelId=<id>)
+  // entityRoutes Deep-Link (z.B. sideline://video/reel/<id> -> film-room?reelId=<id>)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (ctx.activeView !== 'film-room') return;
@@ -53,10 +50,11 @@ function VideoMainShell({ ctx }: { ctx: PluginLaufzeitKontext }) {
     }
   }, [ctx.activeView, aktivesReel?.id, oeffneReel]);
 
-  const istClubAnsicht =
-    ctx.activeView === 'club-library' ||
-    (aktiverScope.type === 'club' && ctx.clubRolle === 'CLUB_ADMIN');
+  const istSpaceAdminAnsicht =
+    ctx.activeView === 'space-library' || ctx.activeView === 'club-library';
   const darfHochladen = istStaffOderAdmin && !ctx.isReadOnly && !isZeroStorageDemo;
+  const istGesperrt = ctx.space?.status === 'LOCKED';
+  const istGast = ctx.effectiveRole === 'GUEST';
 
   return (
     <div className="sideline-video-root space-y-4">
@@ -65,12 +63,26 @@ function VideoMainShell({ ctx }: { ctx: PluginLaufzeitKontext }) {
           role="status"
           className="flex items-center gap-2 rounded-lg border border-sl-border bg-sl-surface px-4 py-2.5 text-xs text-sl-muted"
         >
-          <Archive className="h-4 w-4 shrink-0 text-sl-accent" aria-hidden="true" />
-          <span>{t('archivedReadOnlyBanner')}</span>
+          {istGesperrt ? (
+            <Lock className="h-4 w-4 shrink-0 text-sl-accent" aria-hidden="true" />
+          ) : istGast ? (
+            <Eye className="h-4 w-4 shrink-0 text-sl-accent" aria-hidden="true" />
+          ) : (
+            <Archive className="h-4 w-4 shrink-0 text-sl-accent" aria-hidden="true" />
+          )}
+          <span>
+            {istGesperrt
+              ? ctx.lockInfo?.ownerNode
+                ? `${t('spaceLockedBanner')} (${ctx.lockInfo.ownerNode})`
+                : t('spaceLockedBanner')
+              : istGast
+                ? t('guestReadOnlyBanner')
+                : t('archivedReadOnlyBanner')}
+          </span>
         </div>
       )}
 
-      {istClubAnsicht ? (
+      {istSpaceAdminAnsicht ? (
         <ClubVideoManagementView ctx={ctx} />
       ) : ctx.activeView === 'film-room' ? (
         <FilmRoomView ctx={ctx} />
@@ -110,6 +122,7 @@ const plugin = definierePlugin({
   HauptAnsicht,
   OeffentlicheAnsicht,
   SettingsPanel: VideoSettingsPanel,
+  EntitySlot: EventVideoSlot,
 });
 
 export default plugin;

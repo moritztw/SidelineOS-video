@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import type { PluginLaufzeitKontext } from '@sidelineos/plugin-sdk';
 import {
+  ArrowLeftRight,
   Building2,
+  Calendar,
   Download,
   Film,
   HardDrive,
@@ -28,6 +30,7 @@ import { konvertiereReelZuSidelineBundle } from '../services/bundleSchema';
 import { ermittleAktivenScope } from '../services/sharePermissions';
 import type { SichtbarkeitsStufe, VideoKategorie, VideoReelEintrag } from '../types/video';
 import { ReelEditModal } from './ReelEditModal';
+import { StorageActionsModal } from './StorageActionsModal';
 import { TeamShareModal } from './TeamShareModal';
 
 const KATEGORIEN: Array<{ id: 'ALL' | VideoKategorie; labelKey: string }> = [
@@ -48,6 +51,7 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     laedtReels,
     fehler,
     storageStatus,
+    storagePools,
     isZeroStorageDemo,
     seasons,
     gewaehlteSaison,
@@ -66,10 +70,11 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   const [ownershipFilter, setOwnershipFilter] = useState<OwnershipFilter>('ALL');
   const [shareReel, setShareReel] = useState<VideoReelEintrag | null>(null);
   const [editReel, setEditReel] = useState<VideoReelEintrag | null>(null);
+  const [storageReel, setStorageReel] = useState<VideoReelEintrag | null>(null);
 
   const aktiverScope = ermittleAktivenScope(ctx);
   const istUserScope = aktiverScope.type === 'user';
-  const istStaffOderAdmin = istUserScope || istStaffOderAdminRolle(ctx.effektiveTeamRolle);
+  const istStaffOderAdmin = istUserScope || istStaffOderAdminRolle(ctx.effectiveRole);
   const istArchiviert = Boolean(ctx.isReadOnly);
   const darfHochladen =
     istStaffOderAdmin &&
@@ -78,19 +83,15 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     storageStatus?.canUpload !== false;
 
   const scopeLadeId =
-    aktiverScope.type === 'team'
-      ? aktiverScope.id
-      : aktiverScope.type === 'club'
-        ? `club:${aktiverScope.id}`
-        : `user:${aktiverScope.id}`;
+    aktiverScope.type === 'space' ? aktiverScope.id : `user:${aktiverScope.id}`;
 
   const sharingKonfig = useMemo(
     () => bereinigeAnmerkungsKonfig(teamSchema?.annotationSharing),
     [teamSchema?.annotationSharing]
   );
   const zielgruppenOptionen = useMemo(
-    () => ermittleZielgruppenOptionen(sharingKonfig, ctx.locale),
-    [sharingKonfig, ctx.locale]
+    () => ermittleZielgruppenOptionen(sharingKonfig, ctx.locale, ctx.userTags),
+    [sharingKonfig, ctx.locale, ctx.userTags]
   );
 
   const hatGeteilteReels = useMemo(
@@ -225,7 +226,7 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   }, [seasons, reels]);
 
   const scopeAnzeigeName =
-    ctx.team?.name ?? ctx.club?.name ?? ctx.user.vollerName ?? t('ownerLabelUser');
+    ctx.space?.name ?? ctx.user.vollerName ?? t('ownerLabelUser');
 
   return (
     <section className="space-y-6">
@@ -354,14 +355,14 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             {gewaehlteSaison === 'ALL' ? t('seasonAll') : `${t('seasonFilterLabel')} ${gewaehlteSaison}`} ·{' '}
             {sichtbareReels.length} Reels
           </span>
-          {ctx.clubRolle === 'CLUB_ADMIN' && ctx.club && (
+          {ctx.effectiveRole === 'SPACE_ADMIN' && ctx.space && (
             <button
               type="button"
-              onClick={() => ctx.navigateToView('club-library')}
+              onClick={() => ctx.navigateToView('space-library')}
               className="inline-flex items-center gap-1 text-sl-accent hover:underline"
             >
               <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Vereins-Videos
+              Space-Mediathek
             </button>
           )}
         </div>
@@ -434,6 +435,14 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>{reel.angles.join(' / ')}</span>
+                        {!istDemo && (storagePools.length > 1 || (reel.storageNodeId && reel.storageNodeId !== 'default')) && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-[11px]">
+                              Pool: {reel.storageNodeId || 'default'}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -455,9 +464,16 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                     </p>
                   )}
 
+                  {reel.eventUri && (
+                    <p className="inline-flex items-center gap-1.5 text-[11px] text-sl-muted">
+                      <Calendar className="h-3 w-3 shrink-0 text-sl-accent" aria-hidden="true" />
+                      <span className="truncate font-mono">{reel.eventUri}</span>
+                    </p>
+                  )}
+
                   {!istDemo && !istUserScope && (
                     <div className="flex items-center justify-between gap-2 pt-1 text-xs">
-                      <span className="text-sl-muted">Team-Sichtbarkeit</span>
+                      <span className="text-sl-muted">Space-Sichtbarkeit</span>
                       {darfBearbeiten ? (
                         <select
                           aria-label={`Sichtbarkeit für ${reel.title}`}
@@ -530,6 +546,16 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
                         <Share2 className="h-4 w-4" aria-hidden="true" />
                       </button>
                     )}
+                    {!istDemo && !isZeroStorageDemo && (
+                      <button
+                        type="button"
+                        title={t('storageActionsTitle')}
+                        onClick={() => setStorageReel(reel)}
+                        className="rounded-md p-2 text-sl-muted transition-colors hover:bg-sl-elevated hover:text-sl-heading"
+                      >
+                        <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
                     {!istDemo && (
                       <button
                         type="button"
@@ -563,6 +589,17 @@ export function DashboardView({ ctx }: { ctx: PluginLaufzeitKontext }) {
           ctx={ctx}
           reel={shareReel}
           onSchliessen={() => setShareReel(null)}
+          onAktualisiert={async () => {
+            await ladeBasisDaten(scopeLadeId, gewaehlteSaison, ctx.user.uuid);
+          }}
+        />
+      )}
+
+      {storageReel && (
+        <StorageActionsModal
+          ctx={ctx}
+          reel={storageReel}
+          onSchliessen={() => setStorageReel(null)}
           onAktualisiert={async () => {
             await ladeBasisDaten(scopeLadeId, gewaehlteSaison, ctx.user.uuid);
           }}

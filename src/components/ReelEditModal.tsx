@@ -77,14 +77,14 @@ export function ReelEditModal({
 
   const [tab, setTab] = useState<'META' | 'ANGLE' | 'CSV'>('META');
 
-  const schema = teamSchema ?? erstelleStandardTeamSchema(ctx.team?.id ?? reel.teamId);
+  const schema = teamSchema ?? erstelleStandardTeamSchema(ctx.space?.id ?? reel.teamId);
   const sharingKonfig = useMemo(
     () => bereinigeAnmerkungsKonfig(schema.annotationSharing),
     [schema.annotationSharing]
   );
   const zielgruppenOptionen = useMemo(
-    () => ermittleZielgruppenOptionen(sharingKonfig, ctx.locale),
-    [sharingKonfig, ctx.locale]
+    () => ermittleZielgruppenOptionen(sharingKonfig, ctx.locale, ctx.userTags),
+    [sharingKonfig, ctx.locale, ctx.userTags]
   );
 
   // Metadaten-State
@@ -92,6 +92,7 @@ export function ReelEditModal({
   const [category, setCategory] = useState<VideoKategorie>(reel.category);
   const [eventDate, setEventDate] = useState(reel.eventDate);
   const [season, setSeason] = useState(reel.saison);
+  const [eventUri, setEventUri] = useState(reel.eventUri ?? '');
   const [visibility, setVisibility] = useState<SichtbarkeitsStufe>(
     normalisiereSichtbarkeit(reel.visibility)
   );
@@ -148,6 +149,7 @@ export function ReelEditModal({
         eventDate,
         season: season.trim() || eventDate.slice(0, 4),
         visibility,
+        eventUri: eventUri.trim() || null,
       });
       await onGespeichert();
       setErfolg('Metadaten gespeichert.');
@@ -403,7 +405,7 @@ export function ReelEditModal({
                 </select>
               </label>
               <label className="space-y-1 text-xs">
-                <span className="text-sl-muted">Team-Sichtbarkeit</span>
+                <span className="text-sl-muted">Standard-Sichtbarkeit im Space</span>
                 <select
                   value={visibility}
                   onChange={(e) => setVisibility(e.target.value as SichtbarkeitsStufe)}
@@ -415,6 +417,16 @@ export function ReelEditModal({
                     </option>
                   ))}
                 </select>
+              </label>
+              <label className="space-y-1 text-xs sm:col-span-2">
+                <span className="text-sl-muted">Kalender-Termin-Verknüpfung (optional)</span>
+                <input
+                  type="text"
+                  value={eventUri}
+                  onChange={(e) => setEventUri(e.target.value)}
+                  placeholder="sideline://calendar/event/..."
+                  className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 font-mono text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
+                />
               </label>
             </div>
           </div>

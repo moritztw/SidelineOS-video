@@ -1,10 +1,11 @@
 {
-  "id": "video-analysis",
+  "id": "video",
   "name": "Videoanalyse",
-  "kurzbeschreibung": "Film Room, 25-fps-Telestration, Hudl-Breakdown & CSV-Import, Sync-Editor, Smart Playlists sowie vereinsweite Videoverwaltung.",
-  "version": "2.1.0",
-  "sdkVersion": "2.0",
-  "minCoreVersion": "0.2.0",
+  "kurzbeschreibung": "Film Room, 25-fps-Telestration, Breakdown & CSV-Import, Sync-Editor, Smart Playlists, Multi-Pool-Storage sowie Space- & Kalender-Integration.",
+  "version": "3.0.0",
+  "sdkVersion": "3.0",
+  "minCoreVersion": "0.3.0",
+  "catalogCategory": "tactics",
   "author": "moritztw",
   "repositoryUrl": "https://github.com/moritztw/SidelineOS-video",
   "icon": "film",
@@ -12,24 +13,39 @@
   "permissions": [
     "db:plugin-schema",
     "storage:user-rw",
-    "storage:team-rw",
-    "storage:club-rw",
+    "storage:space-rw",
     "share:public-links",
     "notifications:send",
+    "grants:manage",
+    "metrics:emit",
+    "ui:entity-slot",
     "ui:account-panel",
-    "ui:club-panel",
+    "ui:space-panel",
     "ui:system-panel"
+  ],
+  "entitySlots": [
+    {
+      "id": "event-videos",
+      "targetEntityType": "event",
+      "label": "Videos",
+      "labelEn": "Videos",
+      "order": 30,
+      "placement": "tab"
+    }
   ],
   "entityRoutes": [
     {
       "entityType": "reel",
+      "routeTemplate": "film-room?reelId=:id",
       "routeSegment": "film-room",
       "paramKey": "reelId"
     }
   ],
   "navigation": {
     "surface": "app",
-    "scopes": ["user", "team", "club"],
+    "section": "tactics",
+    "order": 10,
+    "scopes": ["user", "space"],
     "sidebarGroups": [
       {
         "id": "medien",
@@ -60,25 +76,25 @@
             "id": "sync-cut",
             "label": "Sync & Fast-Cut",
             "routeSegment": "sync-cut",
-            "requiredTeamRoles": ["TEAM_ADMIN", "STAFF"]
+            "requiredRoles": ["SPACE_ADMIN", "STAFF"]
           },
           {
             "id": "upload",
             "label": "Video importieren",
             "routeSegment": "upload",
-            "requiredTeamRoles": ["TEAM_ADMIN", "STAFF"]
+            "requiredRoles": ["SPACE_ADMIN", "STAFF"]
           }
         ]
       },
       {
-        "id": "verein",
-        "label": "Verein",
+        "id": "space-verwaltung",
+        "label": "Verwaltung",
         "items": [
           {
-            "id": "club-library",
-            "label": "Vereins-Mediathek",
-            "routeSegment": "club-library",
-            "requiredClubRoles": ["CLUB_ADMIN"]
+            "id": "space-library",
+            "label": "Space-Mediathek",
+            "routeSegment": "space-library",
+            "requiredRoles": ["SPACE_ADMIN"]
           }
         ]
       }
@@ -92,12 +108,12 @@
         "routeSegment": "video-hotkeys"
       },
       {
-        "id": "video-club",
-        "target": "club",
+        "id": "video-space",
+        "target": "space",
         "group": "Videoanalyse",
-        "label": "Schema, Gruppen & Saisons",
+        "label": "Schema, Tags & Saisons",
         "routeSegment": "video-schema",
-        "requiredClubRoles": ["CLUB_ADMIN"]
+        "requiredRoles": ["SPACE_ADMIN"]
       },
       {
         "id": "video-system",

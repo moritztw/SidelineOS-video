@@ -1,5 +1,5 @@
 import { useMemo, useRef, type RefObject } from 'react';
-import type { TeamRolle } from '@sidelineos/plugin-sdk';
+import type { SpaceRolle } from '@sidelineos/plugin-sdk';
 import {
   ChevronLeft,
   ChevronRight,
@@ -54,7 +54,7 @@ interface PlayInspectorSidebarProps {
   aktuellerFrame: number;
   aktuelleMs: number;
   schema: TeamTaggingSchema;
-  teamRolle: TeamRolle | null;
+  teamRolle: SpaceRolle | null;
   viewerUuid: string;
   readOnly: boolean;
   canAnnotatePrivate: boolean;
@@ -65,6 +65,8 @@ interface PlayInspectorSidebarProps {
   locale: 'de' | 'en';
   playNotizen: CoachNotiz[];
   timelineMarker: TimelineAnmerkungsMarker[];
+  noteFilter?: 'ALL' | SichtbarkeitsStufe;
+  onNoteFilterChange?: (val: 'ALL' | SichtbarkeitsStufe) => void;
   notizEntwurfText: string;
   notizZielgruppe: SichtbarkeitsStufe;
   notizEcke: EckPosition;
@@ -105,6 +107,8 @@ export function PlayInspectorSidebar({
   locale,
   playNotizen,
   timelineMarker,
+  noteFilter = 'ALL',
+  onNoteFilterChange,
   notizEntwurfText,
   notizZielgruppe,
   notizEcke,
@@ -543,62 +547,35 @@ export function PlayInspectorSidebar({
                   </span>
                 </div>
 
-                {/* Privat vs. Geteilt Umschalter */}
-                <div className="grid grid-cols-2 gap-1 rounded-lg border border-sl-border bg-sl-canvas p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    disabled={!canAnnotatePrivate}
-                    onClick={() => onNotizZielgruppeChange('PRIVATE')}
-                    className={`rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
-                      istPrivatGewaehlt
-                        ? 'bg-sl-surface text-sl-heading shadow-xs'
-                        : 'text-sl-muted hover:text-sl-primary'
-                    }`}
-                  >
-                    Privat (nur ich)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!canAnnotateShared}
-                    onClick={() => {
-                      if (notizZielgruppe === 'PRIVATE') {
-                        onNotizZielgruppeChange('ALL_MEMBERS');
-                      }
-                    }}
-                    className={`rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
-                      !istPrivatGewaehlt
-                        ? 'bg-sl-surface text-sl-heading shadow-xs'
-                        : 'text-sl-muted hover:text-sl-primary'
-                    }`}
-                  >
-                    Geteilt
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  {sharingKonfig.enabled && !istPrivatGewaehlt && (
+                {/* Sportartneutrale Sichtbarkeit & Overlay-Position (von Zeichenfarbe entkoppelt) */}
+                <div className="grid grid-cols-1 gap-1.5">
+                  <label className="space-y-1">
+                    <span className="block text-[11px] text-sl-muted">Sichtbarkeit</span>
                     <select
-                      aria-label="Zielgruppe der Notiz"
-                      value={notizZielgruppe}
+                      aria-label="Sichtbarkeit der Notiz"
+                      value={istPrivatGewaehlt ? 'PRIVATE' : notizZielgruppe}
+                      disabled={!canAnnotateShared}
                       onChange={(e) =>
                         onNotizZielgruppeChange(e.target.value as SichtbarkeitsStufe)
                       }
-                      className="h-8 rounded-lg border border-sl-border bg-sl-canvas px-2 text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
+                      className="h-8 w-full rounded-lg border border-sl-border bg-sl-canvas px-2 text-xs text-sl-heading focus:border-sl-accent focus:outline-none disabled:opacity-70"
                     >
-                      {zielgruppenOptionen.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.label}
-                        </option>
-                      ))}
+                      {canAnnotatePrivate && (
+                        <option value="PRIVATE">Privat (nur ich)</option>
+                      )}
+                      {canAnnotateShared &&
+                        zielgruppenOptionen.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.label}
+                          </option>
+                        ))}
                     </select>
-                  )}
+                  </label>
                   <select
                     aria-label="Ecke für Notiz-Overlay"
                     value={notizEcke}
                     onChange={(e) => onNotizEckeChange(e.target.value as EckPosition)}
-                    className={`h-8 rounded-lg border border-sl-border bg-sl-canvas px-2 text-xs text-sl-heading focus:border-sl-accent focus:outline-none ${
-                      sharingKonfig.enabled && !istPrivatGewaehlt ? '' : 'col-span-2'
-                    }`}
+                    className="h-8 w-full rounded-lg border border-sl-border bg-sl-canvas px-2 text-xs text-sl-heading focus:border-sl-accent focus:outline-none"
                   >
                     <option value="top-right">Overlay: Oben rechts</option>
                     <option value="top-left">Overlay: Oben links</option>
@@ -690,6 +667,29 @@ export function PlayInspectorSidebar({
                 </div>
               )}
             </div>
+
+            {/* Sichtbarkeitsfilter für Notizen & Zeichnungen */}
+            {onNoteFilterChange && (
+              <div className="flex items-center justify-between gap-2 border-t border-sl-border pt-3.5 text-xs">
+                <span className="font-medium text-sl-primary">Filter</span>
+                <select
+                  aria-label="Notizen nach Sichtbarkeit filtern"
+                  value={noteFilter}
+                  onChange={(e) =>
+                    onNoteFilterChange(e.target.value as 'ALL' | SichtbarkeitsStufe)
+                  }
+                  className="h-7 rounded-md border border-sl-border bg-sl-canvas px-2 text-[11px] text-sl-heading focus:border-sl-accent focus:outline-none"
+                >
+                  <option value="ALL">Alle sichtbaren</option>
+                  <option value="PRIVATE">Nur Privat</option>
+                  {zielgruppenOptionen.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      Nur {g.kurz}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Notizenliste dieses Spielzugs */}
             {playNotizen.length > 0 && (

@@ -68,7 +68,7 @@ test('Hotkey-Konfliktprüfung lehnt doppelte Tastenbelegung ab', async () => {
   assert.equal(rest.dauerMs, 48000);
 });
 
-test('Tagging-Engine: Bidirektionale Gain/Loss-Berechnung inkl. FLAG-Ausnahme & Admin-Wörterbuchschutz', async () => {
+test('Tagging-Engine: Gain/Loss inkl. FLAG-Ausnahme & SDK-v3 SPACE_ADMIN-Wörterbuchschutz', async () => {
   const tagMod = await ladeTsModul('src/services/taggingEngine.ts');
 
   assert.equal(tagMod.berechneGainLoss(-25, -34, 'COMPLETE'), 9);
@@ -76,7 +76,7 @@ test('Tagging-Engine: Bidirektionale Gain/Loss-Berechnung inkl. FLAG-Ausnahme & 
   assert.equal(tagMod.berechneGainLoss(-25, -40, 'FLAG'), undefined);
   assert.equal(tagMod.berechneNeueFeldposition(-25, 15, 'FLAG'), undefined);
 
-  const schema = tagMod.erstelleStandardTeamSchema('team-1');
+  const schema = tagMod.erstelleStandardTeamSchema('space-1');
   const gelernt = tagMod.ergaenzeTeamWoerterbuch(schema, 'off_form', 'Bunch Quads');
   assert.ok(gelernt.dictionary.off_form.includes('Bunch Quads'));
 
@@ -92,7 +92,7 @@ test('Tagging-Engine: Bidirektionale Gain/Loss-Berechnung inkl. FLAG-Ausnahme & 
     gelernt,
     'off_form',
     'Bunch Quads',
-    'TEAM_ADMIN'
+    'SPACE_ADMIN'
   );
   assert.equal(adminVersuch.ok, true);
   assert.equal(adminVersuch.schema.dictionary.off_form.includes('Bunch Quads'), false);
@@ -107,7 +107,7 @@ test('sideline-bundle.json v1.0 Validierung & gefilterter CSV-Export', async () 
       title: 'vs. Berlin Rebels',
       category: 'GAME',
       event_date: '2026-11-14',
-      visibility: 'GROUP:Offense',
+      visibility: 'TAG:Angriff',
     },
     angles: ['SIDELINE', 'ENDZONE'],
     plays: [
@@ -185,14 +185,18 @@ test('Smart-Playlist Filterregeln (UND/ODER) & Sync-Lückenanalyse', async () =>
   assert.equal(sync[1].hatOffset, true);
 });
 
-test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Delete & Club-Admin (#10)', async () => {
+test('SDK v3.0 Backend: Space-Scope, 423 LOCKED, 409 ARCHIVED, 403 GUEST, Multi-Pool Tiering & Cross-Scope Copy', async () => {
   const { backendPlugin } = await import(path.join(ROOT_DIR, 'dist/server.mjs'));
 
   const deletedStorageObjects = [];
   const updatedBreakdowns = [];
+  const emittedMetrics = [];
+  const migrateCalls = [];
+  const copyCalls = [];
+  const presignCalls = [];
 
   const fakeDb = {
-    schemaName: 'plugin_video_analysis',
+    schemaName: 'plugin_video',
     async query(sql, params = []) {
       if (sql.includes('FROM mod_video_media_reels') && sql.includes('WHERE id = $1')) {
         return {
@@ -200,10 +204,16 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
             {
               id: 'reel-1',
               ref_count: 1,
-              owner_club_id: 'club-1',
-              owner_team_id: 'team-1',
-              owner_team_name: 'Eagles',
-              share_scope: 'TEAM_ONLY',
+              owner_club_id: 'space-root',
+              owner_team_id: 'space-1',
+              owner_space_id: 'space-1',
+              owner_team_name: 'Seniors',
+              owner_scope: 'space:space-1',
+              created_by_user_id: 'u1',
+              storage_prefix: 'spaces/space-1/video',
+              storage_node_id: 'pool-hot',
+              event_uri: 'sideline://calendar/event/evt-1',
+              share_scope: 'SPACE_MEMBERS',
               club_wide_access_mode: 'READ_ONLY',
               total_size_bytes: 2048,
               created_by: 'u1',
@@ -219,14 +229,15 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
             {
               id: 'acc-1',
               reel_id: 'reel-1',
-              team_id: 'team-1',
-              club_id: 'club-1',
+              team_id: 'space-1',
+              club_id: 'space-root',
               season: '2026',
               title: 'Secret Staff Tape',
               category: 'GAME',
               event_date: '2026-11-14',
               visibility: 'STAFF_ONLY',
               access_mode: 'OWNER',
+              allowed_tags_json: [],
               shared_from_team_id: null,
               shared_from_team_name: null,
               allowed_fields_json: null,
@@ -244,27 +255,46 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
             {
               id: 'acc-1',
               reel_id: 'reel-1',
-              team_id: 'team-1',
-              club_id: 'club-1',
+              team_id: 'space-1',
+              club_id: 'space-root',
               season: '2026',
               title: 'Secret Staff Tape',
               category: 'GAME',
               event_date: '2026-11-14',
               visibility: 'STAFF_ONLY',
               access_mode: 'OWNER',
+              allowed_tags_json: [],
               shared_from_team_id: null,
               shared_from_team_name: null,
               allowed_fields_json: null,
               created_by: 'u1',
               created_at: '2026-11-14T00:00:00Z',
               updated_at: '2026-11-14T00:00:00Z',
-              owner_club_id: 'club-1',
-              owner_team_id: 'team-1',
-              owner_team_name: 'Eagles',
-              share_scope: 'TEAM_ONLY',
+              owner_club_id: 'space-root',
+              owner_team_id: 'space-1',
+              owner_space_id: 'space-1',
+              owner_team_name: 'Seniors',
+              owner_scope: 'space:space-1',
+              storage_node_id: 'pool-hot',
+              event_uri: 'sideline://calendar/event/evt-1',
+              share_scope: 'SPACE_MEMBERS',
               club_wide_access_mode: 'READ_ONLY',
               ref_count: 1,
               total_size_bytes: 2048,
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+      if (sql.includes('FROM mod_video_plays') && sql.includes('ORDER BY sort_order')) {
+        return {
+          rows: [
+            {
+              id: 'play-1',
+              reel_id: 'reel-1',
+              play_number: 1,
+              sort_order: 1,
+              breakdown_json: { odk: 'O', down: 1 },
             },
           ],
           rowCount: 1,
@@ -283,7 +313,7 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
             rows: [
               {
                 id: 'shl-expired',
-                team_id: 'team-1',
+                team_id: 'space-1',
                 access_id: 'acc-1',
                 reel_id: 'reel-1',
                 allowed_fields_json: ['odk'],
@@ -300,9 +330,22 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
       if (sql.includes('UPDATE mod_video_media_reels') && sql.includes('RETURNING ref_count')) {
         return { rows: [{ ref_count: 0 }], rowCount: 1 };
       }
-      if (sql.includes('SELECT DISTINCT s3_key, file_size_bytes FROM mod_video_play_angles')) {
+      if (sql.includes('FROM mod_video_play_angles')) {
         return {
-          rows: [{ s3_key: 'clubs/club-1/teams/team-1/video/clip.mp4', file_size_bytes: 2048 }],
+          rows: [
+            {
+              id: 'ang-1',
+              play_id: 'play-1',
+              angle_code: 'SIDELINE',
+              source_mode: 'CLIP_FILE',
+              s3_key: 'spaces/space-1/video/clip.mp4',
+              file_name: 'clip.mp4',
+              file_size_bytes: 2048,
+              start_ms: 0,
+              end_ms: 8000,
+              offset_ms: null,
+            },
+          ],
           rowCount: 1,
         };
       }
@@ -310,46 +353,149 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
     },
   };
 
-  const baseClub = {
-    id: 'club-1',
-    name: 'Eagles e.V.',
-    slug: 'eagles',
+  const baseSpace = {
+    id: 'space-1',
+    parentSpaceId: 'space-root',
+    rootSpaceId: 'space-root',
+    depth: 1,
+    slug: 'seniors',
+    name: 'Seniors',
+    kind: 'team',
+    description: '',
+    accentColor: '#D97706',
+    visibility: 'org',
+    joinPolicy: 'invite_only',
+    memberListVisibility: 'members',
+    status: 'ACTIVE',
+    inheritParentAdmins: true,
+    storageMode: 'own',
+    storageNodeId: 'pool-hot',
+    storageQuotaBytes: 10_000,
+    storageUsedBytes: 1000,
+    storageSoftLimitPercent: 80,
     speicher: {
+      nodeId: 'pool-hot',
       usedBytes: 1000,
       quotaBytes: 10_000,
-      istByoNode: false,
-      belegtBytes: 1000,
-      kontingentBytes: 10_000,
-      freiBytes: 9000,
+      softLimitPercent: 80,
       auslastungProzent: 10,
-      speicherlimitErreicht: false,
+      softLimitErreicht: false,
+      hardLimitErreicht: false,
+    },
+    metadata: {},
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+
+  const baseStorage = {
+    prefix: 'spaces/space-1/video',
+    async getSignedUploadUrl(params) {
+      presignCalls.push(params);
+      return {
+        url: 'https://example.invalid/put',
+        key: `spaces/space-1/video/${params.objectPath}`,
+        expiresIn: 900,
+        nodeId: params.targetNodeId ?? 'pool-hot',
+      };
+    },
+    async getSignedDownloadUrl() {
+      return { url: 'https://example.invalid/dl', key: 'k', expiresIn: 900 };
+    },
+    async deleteObject(objectPath, sizeBytes) {
+      deletedStorageObjects.push({ objectPath, sizeBytes });
+    },
+    async listAvailablePools() {
+      return [
+        {
+          nodeId: 'pool-hot',
+          label: 'Hot NVMe',
+          ownerScope: 'space:space-1',
+          isDefault: true,
+          isByo: false,
+          status: 'ACTIVE',
+          quotaBytes: 10_000,
+          usedBytes: 1000,
+          availableBytes: 9000,
+        },
+        {
+          nodeId: 'pool-cold',
+          label: 'Cold S3',
+          ownerScope: 'space:space-1',
+          isDefault: false,
+          isByo: true,
+          status: 'ACTIVE',
+          quotaBytes: 100_000,
+          usedBytes: 0,
+          availableBytes: 100_000,
+        },
+      ];
+    },
+    async migrateObjects(params) {
+      migrateCalls.push(params);
+      return {
+        migrated: params.objectKeys.map((k) => ({
+          objectKey: k,
+          fromNodeId: 'pool-hot',
+          toNodeId: params.targetNodeId,
+          sizeBytes: 2048,
+        })),
+        failed: [],
+        bytesMigrated: 2048,
+      };
+    },
+    async copyObjectsToScope(params) {
+      copyCalls.push(params);
+      return {
+        copied: params.items.map((it) => ({
+          sourceKey: it.sourceKey,
+          targetKey: it.targetKey,
+          targetNodeId: params.targetNodeId ?? 'pool-hot',
+          sizeBytes: 2048,
+        })),
+        failed: [],
+        bytesCopied: 2048,
+      };
     },
   };
 
   const memberCtx = {
-    pluginId: 'video-analysis',
+    pluginId: 'video',
     manifest: backendPlugin.manifest,
     db: fakeDb,
     user: { uuid: 'm1', vollerName: 'Spieler', benutzername: 'm1', email: 'm1@x.de', istSysadmin: false },
     locale: 'de',
-    club: baseClub,
-    team: { id: 'team-1', clubId: 'club-1', name: 'Eagles', slug: 'eagles', status: 'ACTIVE', archiviert: false },
-    clubRolle: 'CLUB_MEMBER',
-    effektiveTeamRolle: 'MEMBER',
-    userGroups: ['Offense'],
+    activeScope: { type: 'space', spaceId: 'space-1' },
+    space: baseSpace,
+    effectiveRole: 'MEMBER',
+    userTags: ['Angriff'],
+    memberSpaces: [
+      {
+        spaceId: 'space-2',
+        parentSpaceId: 'space-root',
+        rootSpaceId: 'space-root',
+        depth: 1,
+        slug: 'u19',
+        name: 'U19',
+        kind: 'team',
+        accentColor: '#2563EB',
+        status: 'ACTIVE',
+        effectiveRole: 'SPACE_ADMIN',
+        tags: [],
+      },
+    ],
     isReadOnly: false,
     hasPermission: () => true,
-    storage: {
-      prefix: 'clubs/club-1/teams/team-1/video',
-      async deleteObject(objectPath, sizeBytes) {
-        deletedStorageObjects.push({ objectPath, sizeBytes });
+    hasApprovedCapability: () => true,
+    metrics: {
+      async increment(key) {
+        emittedMetrics.push(key);
       },
     },
+    storage: baseStorage,
   };
 
   // 1. MEMBER sieht STAFF_ONLY-Reels nicht
   const listRes = await backendPlugin.handleRequest(
-    { method: 'GET', path: '/reels', params: {}, query: {}, body: null },
+    { method: 'GET', path: '/reels', scope: 'space', params: {}, query: {}, body: null },
     memberCtx
   );
   assert.equal(listRes.status, 200);
@@ -357,47 +503,123 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
 
   // 2. MEMBER darf keine Reels erstellen -> 403
   const postRes = await backendPlugin.handleRequest(
-    { method: 'POST', path: '/reels', params: {}, query: {}, body: { title: 'Test' } },
+    { method: 'POST', path: '/reels', scope: 'space', params: {}, query: {}, body: { title: 'Test' } },
     memberCtx
   );
   assert.equal(postRes.status, 403);
 
-  // 3. CLUB_MEMBER darf nicht auf /club/reels zugreifen -> 403 (#10)
-  const clubForbiddenRes = await backendPlugin.handleRequest(
-    { method: 'GET', path: '/club/reels', params: {}, query: {}, body: null },
-    memberCtx
+  // 3. GUEST darf nicht schreiben -> 403 GUEST_READ_ONLY
+  const guestCtx = { ...memberCtx, effectiveRole: 'GUEST', isReadOnly: true };
+  const guestRes = await backendPlugin.handleRequest(
+    { method: 'POST', path: '/reels', scope: 'space', params: {}, query: {}, body: { title: 'Guest' } },
+    guestCtx
   );
-  assert.equal(clubForbiddenRes.status, 403);
+  assert.equal(guestRes.status, 403);
+  assert.equal(guestRes.body.code, 'GUEST_READ_ONLY');
 
-  // 4. Archiviertes Team (isReadOnly = true) blockiert Schreibzugriffe mit HTTP 409
+  // 4. ARCHIVED Space blockiert Schreibzugriffe mit HTTP 409 SPACE_ARCHIVED
   const archivedStaffCtx = {
     ...memberCtx,
-    effektiveTeamRolle: 'STAFF',
+    effectiveRole: 'STAFF',
     isReadOnly: true,
-    team: { ...memberCtx.team, status: 'ARCHIVED', archiviert: true },
+    space: { ...baseSpace, status: 'ARCHIVED' },
   };
-  const readOnlyRes = await backendPlugin.handleRequest(
-    { method: 'POST', path: '/reels', params: {}, query: {}, body: { title: 'Gesperrt' } },
+  const archivedRes = await backendPlugin.handleRequest(
+    { method: 'POST', path: '/reels', scope: 'space', params: {}, query: {}, body: { title: 'Archiv' } },
     archivedStaffCtx
   );
-  assert.equal(readOnlyRes.status, 409);
+  assert.equal(archivedRes.status, 409);
+  assert.equal(archivedRes.body.code, 'SPACE_ARCHIVED');
 
-  // 5. Storage-Quota-Überschreitung liefert HTTP 413
-  const quotaCtx = {
+  // 5. LOCKED Space blockiert Schreibzugriffe mit HTTP 423 SPACE_LOCKED
+  const lockedStaffCtx = {
     ...memberCtx,
-    effektiveTeamRolle: 'STAFF',
+    effectiveRole: 'STAFF',
+    isReadOnly: true,
+    space: { ...baseSpace, status: 'LOCKED' },
+    lockInfo: { ownerNode: 'sync-1', expiresAt: '2026-12-31T00:00:00Z' },
+  };
+  const lockedRes = await backendPlugin.handleRequest(
+    { method: 'POST', path: '/reels', scope: 'space', params: {}, query: {}, body: { title: 'Lock' } },
+    lockedStaffCtx
+  );
+  assert.equal(lockedRes.status, 423);
+  assert.equal(lockedRes.body.code, 'SPACE_LOCKED');
+
+  // 6. Ebene-2 Cross-Scope-Kopie (Datenrettung) ist auch aus ARCHIVED & LOCKED Spaces ERLAUBT!
+  const copyFromArchivedRes = await backendPlugin.handleRequest(
+    {
+      method: 'POST',
+      path: '/reels/reel-1/storage/copy-to-scope',
+      scope: 'space',
+      params: {},
+      query: {},
+      body: {
+        targetScope: { type: 'space', spaceId: 'space-2' },
+        targetTitle: 'Gerettetes Tape',
+        includeBreakdown: true,
+      },
+    },
+    archivedStaffCtx
+  );
+  assert.equal(copyFromArchivedRes.status, 201);
+  assert.equal(copyFromArchivedRes.body.ok, true);
+  assert.ok(copyFromArchivedRes.body.newReelId);
+  assert.equal(copyCalls.length, 1);
+  assert.deepEqual(copyCalls[0].targetScope, { type: 'space', spaceId: 'space-2' });
+
+  // 7. Multi-Pool Presign reicht targetNodeId, entityUri und sizeBytes weiter
+  const staffCtx = { ...memberCtx, effectiveRole: 'STAFF' };
+  const presignRes = await backendPlugin.handleRequest(
+    {
+      method: 'POST',
+      path: '/storage/presign-upload',
+      scope: 'space',
+      params: {},
+      query: {},
+      body: {
+        objectPath: 'reels/test.mp4',
+        contentType: 'video/mp4',
+        fileSizeBytes: 1234,
+        targetNodeId: 'pool-cold',
+        entityUri: 'sideline://video/reel/reel-1',
+      },
+    },
+    staffCtx
+  );
+  assert.equal(presignRes.status, 200);
+  assert.equal(presignCalls[0].targetNodeId, 'pool-cold');
+  assert.equal(presignCalls[0].entityUri, 'sideline://video/reel/reel-1');
+  assert.equal(presignCalls[0].sizeBytes, 1234);
+
+  // 8. Ebene-1 In-Scope Pool-Tiering (migrateObjects)
+  const migrateRes = await backendPlugin.handleRequest(
+    {
+      method: 'POST',
+      path: '/reels/reel-1/storage/migrate',
+      scope: 'space',
+      params: {},
+      query: {},
+      body: { targetNodeId: 'pool-cold', deleteSource: true },
+    },
+    staffCtx
+  );
+  assert.equal(migrateRes.status, 200);
+  assert.equal(migrateRes.body.ok, true);
+  assert.equal(migrateRes.body.storageNodeId, 'pool-cold');
+  assert.equal(migrateCalls.length, 1);
+  assert.deepEqual(migrateCalls[0].objectKeys, ['clip.mp4']);
+  assert.ok(emittedMetrics.includes('storage_migrated'));
+
+  // 9. Storage-Quota-Überschreitung liefert HTTP 413
+  const quotaCtx = {
+    ...staffCtx,
     storage: {
-      prefix: 'clubs/club-1/teams/team-1/video/',
+      ...baseStorage,
       async getSignedUploadUrl() {
         const err = new Error('Storage quota exceeded');
         err.status = 413;
         throw err;
-      },
-      async getSignedDownloadUrl() {
-        return { url: 'https://example.invalid/dl', key: 'k', expiresIn: 900 };
-      },
-      async deleteObject(objectPath, sizeBytes) {
-        deletedStorageObjects.push({ objectPath, sizeBytes });
       },
     },
   };
@@ -405,6 +627,7 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
     {
       method: 'POST',
       path: '/storage/presign-upload',
+      scope: 'space',
       params: {},
       query: {},
       body: { objectPath: 'huge.mp4', contentType: 'video/mp4', fileSizeBytes: 999999999 },
@@ -413,11 +636,12 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
   );
   assert.equal(quotaRes.status, 413);
 
-  // 6. Bulk Hudl CSV Breakdown Import (#9) aktualisiert Plays
+  // 10. Bulk Hudl CSV Breakdown Import (#9) aktualisiert Plays
   const importRes = await backendPlugin.handleRequest(
     {
       method: 'POST',
       path: '/reels/reel-1/breakdown-import',
+      scope: 'space',
       params: {},
       query: {},
       body: {
@@ -425,23 +649,24 @@ test('SDK v2.0 Backend: RBAC, ReadOnly (409), Quota (413), Zero-Copy Storage-Del
         newCustomFields: [],
       },
     },
-    quotaCtx
+    staffCtx
   );
   assert.equal(importRes.status, 200);
   assert.equal(importRes.body.updatedPlays, 1);
   assert.equal(updatedBreakdowns.length, 1);
 
-  // 7. Abgelaufener öffentlicher Share-Link liefert 410
+  // 11. Abgelaufener öffentlicher Share-Link liefert 410
   const pubRes = await backendPlugin.handlePublicRequest(
     { method: 'GET', path: '/share/expired-token', query: {}, body: null },
-    fakeDb
+    fakeDb,
+    { pluginId: 'video', manifest: backendPlugin.manifest }
   );
   assert.equal(pubRes.status, 410);
 
-  // 8. Staff löscht Reel -> ref_count 0 -> ctx.storage.deleteObject wird aufgerufen
+  // 12. Staff löscht Reel -> ref_count 0 -> ctx.storage.deleteObject wird aufgerufen
   const delRes = await backendPlugin.handleRequest(
-    { method: 'DELETE', path: '/reels/reel-1', params: {}, query: {}, body: null },
-    quotaCtx
+    { method: 'DELETE', path: '/reels/reel-1', scope: 'space', params: {}, query: {}, body: null },
+    staffCtx
   );
   assert.equal(delRes.status, 200);
   assert.equal(deletedStorageObjects.length, 1);

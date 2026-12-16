@@ -18,6 +18,9 @@ const GUELTIGE_KATEGORIEN = new Set<VideoKategorie>([
 
 const GUELTIGE_BASIS_SICHTBARKEITEN = new Set<string>([
   'STAFF_ONLY',
+  'SPACE_MEMBERS',
+  'SELECTED_TAGS',
+  'PRIVATE',
   'ALL_MEMBERS',
   'COACHES_ONLY',
   'ALL_PLAYERS',
@@ -29,6 +32,7 @@ const GUELTIGE_BASIS_SICHTBARKEITEN = new Set<string>([
 function istGueltigeSichtbarkeit(val: unknown): val is SichtbarkeitsStufe {
   if (typeof val !== 'string') return false;
   if (GUELTIGE_BASIS_SICHTBARKEITEN.has(val)) return true;
+  if (val.startsWith('TAG:') && val.length > 4) return true;
   return val.startsWith('GROUP:') && val.length > 6;
 }
 

@@ -1,4 +1,4 @@
-import type { TeamRolle } from '@sidelineos/plugin-sdk';
+import type { SpaceRolle } from '@sidelineos/plugin-sdk';
 import type {
   PlayBreakdownDaten,
   TaggingFeldKonfig,
@@ -125,7 +125,7 @@ export function berechneNeueFeldposition(
 }
 
 /**
- * Nimmt einen neu getaggten Begriff automatisch in das lernende Team-Wörterbuch auf.
+ * Nimmt einen neu getaggten Begriff automatisch in das lernende Space-Wörterbuch auf.
  */
 export function ergaenzeTeamWoerterbuch(
   schema: TeamTaggingSchema,
@@ -149,19 +149,19 @@ export function ergaenzeTeamWoerterbuch(
 }
 
 /**
- * Entfernt einen Fehleintrag aus dem Wörterbuch — ausschließlich für TEAM_ADMIN zulässig.
+ * Entfernt einen Fehleintrag aus dem Wörterbuch — ausschließlich für Space-Admins zulässig.
  */
 export function entferneWoerterbuchEintrag(
   schema: TeamTaggingSchema,
   feldKey: string,
   wert: string,
-  rolle: TeamRolle
+  rolle: SpaceRolle
 ): { ok: boolean; schema: TeamTaggingSchema; fehler?: string } {
-  if (rolle !== 'TEAM_ADMIN') {
+  if (rolle !== 'SPACE_ADMIN') {
     return {
       ok: false,
       schema,
-      fehler: 'Nur der Team Admin darf Einträge aus dem Team-Wörterbuch löschen.',
+      fehler: 'Nur ein Space-Admin darf Einträge aus dem Wörterbuch löschen.',
     };
   }
   const bestehend = schema.dictionary[feldKey] ?? [];

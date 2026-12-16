@@ -1,36 +1,78 @@
-# SidelineOS-video (`video-analysis`)
+<p align="center">
+  <img src="docs/assets/sidelineos-logo.svg" alt="SidelineOS Logo" width="140" />
+</p>
 
-Eigenständiges Videoanalyse-, Film-Room-, Tagging- und Austausch-Plugin für **[SidelineOS-Core (`dev`)](https://github.com/moritztw/SidelineOS-core/tree/dev)**, aufgebaut auf dem `SidelineOS-templateplugin` und dem `@sidelineos/plugin-sdk` (`v1.0`).
+# SidelineOS – Videoanalyse
 
-## Funktionsumfang
+> Teil des **[SidelineOS-Ökosystems](https://github.com/moritztw/SidelineOS)** · Kategorie: **`tactics`** · SDK: **`v3.0`**
 
-- **Videobibliothek & Dual-Import:** Saison- und Kategorie-Filterung (`GAME`, `PRACTICE`, `SCOUTING`, `SELF_SCOUT`), strikte `PLAYER`-Sichtbarkeit (`COACHES_ONLY` ausgeblendet), Upload von Einzelclips (mit optionalem Offset), Einzeldateien (`TIME_SLICE`) und `sideline-bundle.json` (`v1.0`) per S3-Presigned/Multipart-Upload.
-- **Film Room & 25-fps-Telestration:** Multi-Angle-Wechsel ohne Positionsverlust, Vollbildmodus mit eingeblendeter Zeichenleiste, nachträglich editierbare Vektorzeichnungen (`select`, Freihand, Pfeil, Kreis/Zone, Spotlight, Text) mit exakter Bindung an Winkel und `frameIndex` (`FRAME_MS = 40`), 4-Ecken-Notiz-Overlay und konfigurierbare Hotkeys.
-- **Hudl-Breakdown & Lernendes Wörterbuch:** 21 Standard-Breakdown-Felder plus Custom-Felder, bidirektionale Gain/Loss-Berechnung mit gezielter Ausnahme bei `RESULT === 'FLAG'` und admin-geschütztem Team-Wörterbuch.
-- **Sync & Fast-Cut + Smart Playlists:** Dual-Viewport Multi-Angle-Sync-Editor (Snap-Sync & Lückenanzeige), Fast-Cut-Editor (`I / O / J-K-L`) sowie typsichere Smart-Playlist-Filter mit direktem Start im Film Room.
-- **Team-Sharing & `/share/<token>`:** Granulare Spaltenfreigabe ohne Coach-Notizen/Zeichnungen, öffentliche ablaufende Download-Links (JSON/CSV) und isolierte PostgreSQL-Tabellen (`mod_video_*`).
+Multi-Angle-Film-Room, Telestration mit individueller Linienstärke, sportartagnostische Freigaben und Multi-Pool-Storage-Verwaltung für SidelineOS. Das Modul unterstützt Trainer, Athleten und Analysten sowohl in gemeinsamen Spaces als auch im persönlichen Nutzerbereich – inklusive direkter Kalender-Verknüpfung.
 
-## Lokale Entwicklung & Prüfung
+---
+
+## Zielgruppen
+
+- **Trainer & Spieler:** Framegenaue Multi-Angle-Analyse, freie Zeichenfarben mit anpassbarer Linienstärke, private oder tag-gefilterte Notizen und Smart Playlists.
+- **Space- & Vereins-Admins:** Zweistufiges Freigabesystem mit Core-Grants und Ablaufdaten, Zero-Copy-Mediathek, Speicher-Pool-Tiering und Datenrettung per Cross-Scope-Kopie.
+- **System-Admins / Entwickler:** Strikte SDK-v3.0-Compliance (`plugin_video`), isolierte SQL-Migrationen, `EntitySlot`-Integration, `searchEntities` und automatisierte Docs-as-Code-Synchronisation.
+
+## Abhängigkeiten & Schnittstellen
+
+### Abhängigkeiten
+
+| Abhängigkeit | Version / Typ | Pflicht | Beschreibung |
+|---|---|---|---|
+| `SidelineOS-core` | `>= 0.3.0` | Ja | Basis-Laufzeit, Unified Space Model, Grants & Multi-Pool-Storage |
+| `@sidelineos/plugin-sdk` | `^3.0.0` | Ja | SDK-v3.0-Vertrag (Client & Server) |
+| `SidelineOS-calendar` | `>= 1.0.0` | Nein | Optionales Zusammenspiel über `ui:entity-slot` (`event-videos`) |
+
+### Bereitgestellte Endpunkte & Erweiterungspunkte (Ausgehend)
+
+| Typ | Pfad / Slot / URI | Beschreibung |
+|---|---|---|
+| API (`space` / `user`) | `/api/v3/plugins/video/*` | Reels, Plays, Telestration, Notizen, Shares, Multi-Pool-Storage |
+| Public API | `/api/v3/public/plugins/video/share/:token` | Zeitlich befristete öffentliche Share-Ansicht inkl. signierter Downloads |
+| Entity-URI | `sideline://video/reel/<id>` | Deep-Link-Ziel für Suche, Grants und Kalender-Verknüpfung |
+| Widget & Slot | `ui:home-widget` / `ui:entity-slot` (`event-videos`) | Startseiten-Kachel und Reiter „Videos“ im Kalender-Termin |
+
+### Genutzte Core- & Plugin-Schnittstellen (Eingehend)
+
+| Capability / Hook | Pflicht | Zweck |
+|---|---|---|
+| `db:plugin-schema` | Ja | Isoliertes Schema `plugin_video` mit Migrationen `001`–`005` |
+| `storage:space-rw` / `storage:user-rw` | Optional | Multi-Pool-Upload, Pool-Migration (`migrateObjects`) & Cross-Scope-Kopie (`copyObjectsToScope`) |
+| `grants:manage` | Optional | Hybride Freigaben über Principals (`ctx.grants`) |
+| `metrics:emit` | Optional | Nutzungs- und Speicher-Metriken (`ctx.metrics.increment`) |
+| `public:routes` | Optional | Öffentliche Gast-Freigaben über `handlePublicRequest` |
+
+## Schnellstart
 
 ```bash
-npm install --legacy-peer-deps
-npm run lint         # TypeScript-Prüfung (tsc --noEmit)
-npm test             # Build + Contract- & Domänen-Tests (node:test)
-npm run pack:plugin  # Erzeugt build-release/sideline-plugin-v1.tar.gz + .sha256
+npm install
+npm run lint
+npm test
+npm run build
 ```
 
-Für eine lokale UI-Vorschau ohne laufenden Core:
+Für ein produktionsfertiges SidelineOS-Plugin-Archiv (`video.tar.gz`):
 
 ```bash
-npm run dev          # Lokaler Dev-Preview auf Port 3000 (mit SDK-Shim & sl-*-Tokens)
+npm run pack:plugin
 ```
 
-## Installation in SidelineOS-Core (`dev`)
+## Dokumentation
 
-1. **Dev-Modus (`DEV_ALLOW_GIT_INSTALL=true`):** Im Sysadmin-Plugin-Store unter *Dev: Git Clone & Build* `https://github.com/moritztw/SidelineOS-video` angeben.
-2. **Offline-Upload:** `npm run pack:plugin` ausführen und `build-release/sideline-plugin-v1.tar.gz` (samt `.sha256`) im Plugin-Store hochladen.
-3. **GitHub Release:** Tag pushen (`git tag v0.2.0 && git push origin v0.2.0`) — die GitHub Action veröffentlicht `sideline-plugin-v1.tar.gz`, `.sha256` und `plugin.manifest.json`.
+Die vollständige Dokumentation liegt direkt in diesem Repository unter [`docs/`](docs/):
+
+1. [01 – Überblick](docs/01-ueberblick.md)
+2. [02 – Nutzer Dokumentation](docs/02-nutzer-dokumentation.md)
+3. [03 – Administration](docs/03-administration.md)
+4. [04 – Entwicklung](docs/04-entwicklung.md)
+
+## Transparenzhinweis zur Entwicklung
+
+Dieses Repository wurde maßgeblich mit Unterstützung von KI-Werkzeugen entworfen und entwickelt. Der Quellcode wurde bisher nicht vollständig manuell Zeile für Zeile durch Menschen auditiert. Bitte prüfe sicherheitskritische Konfigurationen vor dem produktiven Einsatz und melde Fehler oder Sicherheitslücken gerne als GitHub Issue.
 
 ## Lizenz
 
-GNU Affero General Public License v3.0 (AGPLv3) — siehe `LICENSE`.
+Veröffentlicht unter der **GNU Affero General Public License v3.0 (AGPL-3.0)** – siehe [`LICENSE`](LICENSE).

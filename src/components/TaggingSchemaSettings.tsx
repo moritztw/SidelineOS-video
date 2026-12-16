@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { TeamRolle } from '@sidelineos/plugin-sdk';
+import type { SpaceRolle } from '@sidelineos/plugin-sdk';
 import { Plus, Trash2 } from 'lucide-react';
 import { entferneWoerterbuchEintrag } from '../services/taggingEngine';
 import type { TeamTaggingSchema } from '../types/video';
@@ -10,13 +10,13 @@ export function TaggingSchemaSettings({
   onSave,
 }: {
   schema: TeamTaggingSchema;
-  teamRolle: TeamRolle | null;
+  teamRolle: SpaceRolle | null;
   onSave: (next: TeamTaggingSchema) => Promise<void>;
 }) {
   const [customLabel, setCustomLabel] = useState('');
   const [customTyp, setCustomTyp] = useState<'text' | 'number'>('text');
   const [fehler, setFehler] = useState<string | null>(null);
-  const istTeamAdmin = teamRolle === 'TEAM_ADMIN';
+  const istTeamAdmin = teamRolle === 'SPACE_ADMIN';
 
   const handleToggleFeld = async (key: string) => {
     const next: TeamTaggingSchema = {

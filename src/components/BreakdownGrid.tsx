@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { TeamRolle } from '@sidelineos/plugin-sdk';
+import type { SpaceRolle } from '@sidelineos/plugin-sdk';
 import { FileSpreadsheet, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   istStaffOderAdminRolle,
@@ -21,7 +21,7 @@ interface BreakdownGridProps {
   plays: PlayEintrag[];
   aktivesPlayId: string | null;
   schema: TeamTaggingSchema;
-  teamRolle: TeamRolle | null;
+  teamRolle: SpaceRolle | null;
   readOnly?: boolean;
   erlaubteSpalten?: string[] | null;
   anmerkungenProPlay?: Record<string, PlayAnmerkungsZaehler>;

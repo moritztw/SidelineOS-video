@@ -22,10 +22,13 @@ export function erstelleDemoReelUebersicht(
     id: DEMO_REEL_ID,
     accessId: `demo-acc-${scopeId}`,
     teamId: scopeId,
+    spaceId: scopeId,
     saison: '2026',
     title: 'Beispielspiel · Demo-Analyse (Schreibgeschützt)',
     category: 'GAME',
     eventDate: '2026-09-12',
+    eventUri: null,
+    storageNodeId: 'demo',
     visibility: 'ALL_MEMBERS',
     angles: ['SIDELINE'],
     playCount: 2,
@@ -35,6 +38,7 @@ export function erstelleDemoReelUebersicht(
     canManageSharing: false,
     canDelete: false,
     ownerScope,
+    ownerSpaceId: ownerScope.startsWith('space:') ? ownerScope.slice(6) : null,
     ownerTeamId: null,
     createdByUserId: 'system-demo',
     effectivePermissions: ['video:view'],
@@ -130,20 +134,33 @@ export function erstelleDemoReelDetail(
       reelId: DEMO_REEL_ID,
       playId: 'demo-play-1',
       angleCode: 'SIDELINE',
-      frameIndex: 25,
+      frameIndex: 12,
       authorUuid: 'system-demo',
       authorName: 'SidelineOS Demo',
       updatedAt: reel.updatedAt,
       elements: [
         {
-          id: 'demo-el-arrow-1',
+          id: 'demo-el-1',
           type: 'arrow',
+          start: { x: 0.28, y: 0.64 },
+          end: { x: 0.68, y: 0.36 },
           color: '#F59E0B',
-          strokeWidth: 0.0032,
+          strokeWidth: 0.0045,
           visibility: 'ALL_MEMBERS',
+          authorUuid: 'system-demo',
           authorName: 'SidelineOS Demo',
-          start: { x: 0.42, y: 0.22 },
-          end: { x: 0.65, y: 0.41 },
+        },
+        {
+          id: 'demo-el-2',
+          type: 'circle',
+          center: { x: 0.68, y: 0.36 },
+          radiusX: 0.06,
+          radiusY: 0.08,
+          color: '#38BDF8',
+          strokeWidth: 0.004,
+          visibility: 'ALL_MEMBERS',
+          authorUuid: 'system-demo',
+          authorName: 'SidelineOS Demo',
         },
       ],
     },
@@ -155,12 +172,12 @@ export function erstelleDemoReelDetail(
       reelId: DEMO_REEL_ID,
       playId: 'demo-play-1',
       angleCode: 'SIDELINE',
-      frameIndex: 25,
-      text: 'Demo-Hinweis: Nutze Pfeiltasten für 25-fps-Einzelbilder und teste Breakdown & Telestration.',
+      frameIndex: 12,
+      text: 'Demo-Beispielnotiz: Zeichnungen, Linienstärke und Frame-Navigation lassen sich hier direkt testen. Änderungen bleiben im Demo-Modus temporär.',
       status: 'PUBLISHED',
       visibility: 'ALL_MEMBERS',
       color: '#F59E0B',
-      cornerPosition: 'top-right',
+      cornerPosition: 'top-left',
       authorUuid: 'system-demo',
       authorName: 'SidelineOS Demo',
       createdAt: reel.createdAt,
@@ -171,45 +188,40 @@ export function erstelleDemoReelDetail(
   return { reel, plays, telestrations, notes };
 }
 
-let gecachteDemoBlobUrl: string | null = null;
-let laufenderDemoLadevorgang: Promise<string> | null = null;
+let cachedDemoBlobUrl: string | null = null;
+let cachedDemoLadePromise: Promise<string> | null = null;
 
 /**
- * Lädt die statisch gebündelte Demo-MP4 relativ zum Plugin-Bundle und stellt sie als
- * lokale `video/mp4`-Blob-URL bereit (sofortiges 25-fps-Scrubbing ohne Range-Abhängigkeit).
+ * Lädt das statisch mitgelieferte MP4-Beispielvideo (`dist/assets/demo-sample.mp4`)
+ * relativ zum geladenen Plugin-Modul als lokalen `video/mp4` Blob-URL.
  */
 export async function loeseDemoVideoBlobUrlAuf(): Promise<string> {
-  if (gecachteDemoBlobUrl) return gecachteDemoBlobUrl;
-  if (laufenderDemoLadevorgang) return laufenderDemoLadevorgang;
+  if (cachedDemoBlobUrl) return cachedDemoBlobUrl;
+  if (cachedDemoLadePromise) return cachedDemoLadePromise;
 
-  laufenderDemoLadevorgang = (async () => {
-    const kandidaten: string[] = [];
-    try {
-      kandidaten.push(new URL('./assets/demo-sample.mp4', import.meta.url).href);
-    } catch {
-      // Fallback unten
-    }
-    kandidaten.push('/src/assets/demo-sample.mp4', '/assets/demo-sample.mp4');
-
+  cachedDemoLadePromise = (async () => {
+    const kandidaten = [
+      new URL('./assets/demo-sample.mp4', import.meta.url).toString(),
+      '/assets/demo-sample.mp4',
+    ];
     for (const url of kandidaten) {
       try {
         const res = await fetch(url);
         if (!res.ok) continue;
-        const buf = await res.arrayBuffer();
-        if (buf.byteLength < 256) continue;
-        const blob = new Blob([buf], { type: 'video/mp4' });
-        gecachteDemoBlobUrl = URL.createObjectURL(blob);
-        return gecachteDemoBlobUrl;
+        const blob = await res.blob();
+        if (blob.size > 0) {
+          const mp4Blob = blob.type === 'video/mp4' ? blob : new Blob([blob], { type: 'video/mp4' });
+          cachedDemoBlobUrl = URL.createObjectURL(mp4Blob);
+          return cachedDemoBlobUrl;
+        }
       } catch {
-        // Nächsten Kandidaten probieren
+        // Nächsten Pfad probieren
       }
     }
-    throw new Error('Statisches Demo-Video konnte nicht aus dem Plugin-Bundle geladen werden.');
-  })();
+    throw new Error('Demo-Video-Asset konnte nicht geladen werden.');
+  })().finally(() => {
+    cachedDemoLadePromise = null;
+  });
 
-  try {
-    return await laufenderDemoLadevorgang;
-  } finally {
-    laufenderDemoLadevorgang = null;
-  }
+  return cachedDemoLadePromise;
 }

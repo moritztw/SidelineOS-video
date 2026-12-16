@@ -1,14 +1,21 @@
 import crypto from 'node:crypto';
 import type {
+  ActiveScope,
+  GrantPermission,
+  ObjectLocation,
   PluginBackendKontext,
   PluginDbScope,
+  PluginSearchResultItem,
   PluginStorageScope,
+  PrincipalRef,
   SidelineBackendPlugin,
+  SpaceRolle,
 } from '@sidelineos/plugin-sdk';
 import sql001 from '../migrations/001_video_schema.sql';
 import sql002 from '../migrations/002_video_annotations_and_sharing.sql';
 import sql003 from '../migrations/003_sdk_v2_club_sharing_and_seasons.sql';
 import sql004 from '../migrations/004_ownership_shares_and_user_scope.sql';
+import sql005 from '../migrations/005_sdk_v3_unified_spaces_and_slots.sql';
 import manifest from '../plugin.json';
 import {
   bereinigeAnmerkungsKonfig,
@@ -25,14 +32,18 @@ import {
 } from './services/demoFallback';
 import { STANDARD_HOTKEYS, bereinigeHotkeyBelegung } from './services/frameAndHotkeys';
 import {
+  ermittleAktivePrincipalsFuerKontext,
   ermittleAktivenScope,
   ermittleEffektiveVideoRechte,
   ermittleOwnerScope,
   ermittleScopeSpeicherInfo,
+  hatPassendenSpaceTag,
   hatVideoRecht,
   kannDirektImScopeSignieren,
+  normalisiereOwnerScope,
   normalisiereSharePermissions,
   validiereTargetScope,
+  videoPermissionsZuCoreGrant,
 } from './services/sharePermissions';
 import {
   ergaenzeTeamWoerterbuch,
@@ -67,13 +78,36 @@ import type {
 
 type RouteAntwort = { status: number; body: unknown };
 
-const READ_ONLY_ANTWORT: RouteAntwort = {
-  status: 409,
-  body: {
-    fehler: 'Dieses Team ist archiviert (Nur-Lese-Modus). Änderungen sind gesperrt.',
-    code: 'TEAM_ARCHIVED_READ_ONLY',
-  },
-};
+function erstelleSchreibschutzAntwort(ctx: PluginBackendKontext): RouteAntwort {
+  if (ctx.space?.status === 'LOCKED' || ctx.lockInfo) {
+    return {
+      status: 423,
+      body: {
+        fehler:
+          'Dieser Space ist vorübergehend extern gesperrt (Nur-Lese-Modus). Änderungen sind gesperrt.',
+        code: 'SPACE_LOCKED',
+        lockOwnerNode: ctx.lockInfo?.ownerNode ?? ctx.space?.lockOwnerNode ?? null,
+        lockExpiresAt: ctx.lockInfo?.expiresAt ?? ctx.space?.lockExpiresAt ?? null,
+      },
+    };
+  }
+  if (ctx.effectiveRole === 'GUEST') {
+    return {
+      status: 403,
+      body: {
+        fehler: 'Gast-Zugriff (Nur-Lese-Modus). Änderungen sind nicht erlaubt.',
+        code: 'GUEST_READ_ONLY',
+      },
+    };
+  }
+  return {
+    status: 409,
+    body: {
+      fehler: 'Dieser Space ist archiviert (Nur-Lese-Modus). Änderungen sind gesperrt.',
+      code: 'SPACE_ARCHIVED',
+    },
+  };
+}
 
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token.trim()).digest('hex');
@@ -108,7 +142,14 @@ function normalisierePfad(rawPath: string): string {
 }
 
 function mappeStorageFehler(err: unknown): RouteAntwort {
-  const obj = err as { status?: number; statusCode?: number; code?: string; message?: string };
+  const obj = err as {
+    status?: number;
+    statusCode?: number;
+    code?: string;
+    message?: string;
+    lockOwnerNode?: string;
+    lockExpiresAt?: string | null;
+  };
   const code = obj?.code ?? '';
   const status = obj?.status ?? obj?.statusCode ?? 0;
   if (status === 413 || code === 'STORAGE_QUOTA_EXCEEDED' || /quota/i.test(obj?.message ?? '')) {
@@ -116,17 +157,53 @@ function mappeStorageFehler(err: unknown): RouteAntwort {
       status: 413,
       body: {
         fehler:
-          'Speicherlimit des Vereins erreicht (HTTP 413). Bitte Speicher freigeben oder Kontingent erhöhen.',
+          'Speicherlimit erreicht (HTTP 413). Bitte Speicher freigeben, einen anderen Pool wählen oder das Kontingent erhöhen.',
         code: 'STORAGE_QUOTA_EXCEEDED',
       },
     };
   }
-  if (status === 409 || code === 'TEAM_ARCHIVED_READ_ONLY') {
-    return READ_ONLY_ANTWORT;
+  if (status === 423 || code === 'SPACE_LOCKED') {
+    return {
+      status: 423,
+      body: {
+        fehler: obj?.message ?? 'Der Ziel-Space ist vorübergehend gesperrt (HTTP 423).',
+        code: 'SPACE_LOCKED',
+        lockOwnerNode: obj?.lockOwnerNode ?? null,
+        lockExpiresAt: obj?.lockExpiresAt ?? null,
+      },
+    };
+  }
+  if (status === 409 && code === 'STORAGE_NODE_UNAVAILABLE') {
+    return {
+      status: 409,
+      body: {
+        fehler:
+          obj?.message ?? 'Der gewählte Speicher-Pool ist aktuell nicht beschreibbar (DRAINING/READ_ONLY).',
+        code: 'STORAGE_NODE_UNAVAILABLE',
+      },
+    };
+  }
+  if (status === 403 && code === 'STORAGE_NODE_SCOPE_MISMATCH') {
+    return {
+      status: 403,
+      body: {
+        fehler: obj?.message ?? 'Der gewählte Speicher-Pool gehört nicht zum aktiven Scope.',
+        code: 'STORAGE_NODE_SCOPE_MISMATCH',
+      },
+    };
+  }
+  if (status === 409 || code === 'SPACE_ARCHIVED' || code === 'TEAM_ARCHIVED_READ_ONLY') {
+    return {
+      status: 409,
+      body: {
+        fehler: obj?.message ?? 'Dieser Space ist archiviert (Nur-Lese-Modus). Änderungen sind gesperrt.',
+        code: 'SPACE_ARCHIVED',
+      },
+    };
   }
   return {
     status: status >= 400 && status < 600 ? status : 500,
-    body: { fehler: obj?.message ?? 'Storage-Operation fehlgeschlagen.' },
+    body: { fehler: obj?.message ?? 'Storage-Operation fehlgeschlagen.', code: code || undefined },
   };
 }
 
@@ -134,16 +211,12 @@ function istSchreibMethode(method: string): boolean {
   return method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
 }
 
-function istClubAdminKontext(ctx: PluginBackendKontext): boolean {
-  return ctx.clubRolle === 'CLUB_ADMIN' || ctx.user.istSysadmin;
+function istSpaceAdminKontext(ctx: PluginBackendKontext): boolean {
+  return ctx.effectiveRole === 'SPACE_ADMIN' || ctx.user.istSysadmin;
 }
 
-function istTeamAdminKontext(ctx: PluginBackendKontext): boolean {
-  return ctx.effektiveTeamRolle === 'TEAM_ADMIN' || istClubAdminKontext(ctx);
-}
-
-async function registriereAktuellesTeam(ctx: PluginBackendKontext): Promise<void> {
-  if (!ctx.club || !ctx.team) return;
+async function registriereAktuellenSpace(ctx: PluginBackendKontext): Promise<void> {
+  if (!ctx.space) return;
   try {
     await ctx.db.query(
       `INSERT INTO mod_video_club_teams (club_id, team_id, team_name, team_slug, team_status, last_seen_at)
@@ -154,16 +227,16 @@ async function registriereAktuellesTeam(ctx: PluginBackendKontext): Promise<void
          team_status = EXCLUDED.team_status,
          last_seen_at = EXCLUDED.last_seen_at`,
       [
-        ctx.club.id,
-        ctx.team.id,
-        ctx.team.name,
-        ctx.team.slug ?? '',
-        ctx.team.status ?? 'ACTIVE',
+        ctx.space.rootSpaceId,
+        ctx.space.id,
+        ctx.space.name,
+        ctx.space.slug ?? '',
+        ctx.space.status ?? 'ACTIVE',
         new Date().toISOString(),
       ]
     );
   } catch {
-    // Fallback bei sehr minimalen Test-DB-Mocks ohne mod_video_club_teams
+    // Fallback bei minimalen Test-DB-Mocks
   }
 }
 
@@ -482,20 +555,19 @@ interface GeloesterReelZugriff {
   isOwner: boolean;
   canDelete: boolean;
   playbackBridgeRequired: boolean;
+  eventUri?: string | null;
+  storageNodeId?: string;
+  allowedTags?: string[];
 }
 
 function ermittleScopeWorkspaceId(ctx: PluginBackendKontext): string {
   const aktiv = ermittleAktivenScope(ctx);
-  if (aktiv.type === 'team' && ctx.team) return ctx.team.id;
-  if (aktiv.type === 'club' && ctx.club) return `club:${ctx.club.id}`;
+  if (aktiv.type === 'space') return aktiv.id;
   return `user:${ctx.user.uuid}`;
 }
 
-function ermittleAktiveZielScopesFuerKontext(ctx: PluginBackendKontext): string[] {
-  const scopes = new Set<string>([`user:${ctx.user.uuid}`]);
-  if (ctx.team) scopes.add(`team:${ctx.team.id}`);
-  if (ctx.club) scopes.add(`club:${ctx.club.id}`);
-  return Array.from(scopes);
+function ermittleAktiveZielScopesFuerKontext(ctx: PluginBackendKontext): PrincipalRef[] {
+  return ermittleAktivePrincipalsFuerKontext(ctx);
 }
 
 async function ladeVideoSharesFuerReel(
@@ -510,28 +582,40 @@ async function ladeVideoSharesFuerReel(
       target_label: string;
       permissions_json: unknown;
       allowed_fields_json: unknown;
+      core_grant_id?: string | null;
+      expires_at?: string | null;
       granted_by_user_id: string;
       created_at: string;
       updated_at: string;
     }>(
       `SELECT id, reel_id, target_scope, target_label, permissions_json, allowed_fields_json,
-              granted_by_user_id, created_at, updated_at
+              core_grant_id, expires_at, granted_by_user_id, created_at, updated_at
        FROM mod_video_shares
        WHERE reel_id = $1
        ORDER BY created_at ASC`,
       [reelId]
     );
-    return res.rows.map((r) => ({
-      id: r.id,
-      reelId: r.reel_id,
-      targetScope: r.target_scope as VideoShareEintrag['targetScope'],
-      targetLabel: r.target_label || r.target_scope,
-      permissions: normalisiereSharePermissions(parseJson(r.permissions_json, ['video:view'])),
-      allowedFields: parseJson<string[] | null>(r.allowed_fields_json, null),
-      grantedByUserId: r.granted_by_user_id,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    }));
+    const jetzt = Date.now();
+    return res.rows
+      .filter((r) => !r.expires_at || new Date(r.expires_at).getTime() > jetzt)
+      .map((r) => {
+        const perms = normalisiereSharePermissions(parseJson(r.permissions_json, ['video:view']));
+        const valid = validiereTargetScope(r.target_scope);
+        return {
+          id: r.id,
+          reelId: r.reel_id,
+          targetScope: (valid.ok ? valid.scope : r.target_scope) as VideoShareEintrag['targetScope'],
+          targetLabel: r.target_label || r.target_scope,
+          permissions: perms,
+          coreGrantPermission: videoPermissionsZuCoreGrant(perms),
+          coreGrantId: r.core_grant_id ?? null,
+          allowedFields: parseJson<string[] | null>(r.allowed_fields_json, null),
+          expiresAt: r.expires_at ?? null,
+          grantedByUserId: r.granted_by_user_id,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        };
+      });
   } catch {
     return [];
   }
@@ -541,6 +625,19 @@ async function loescheReelKaskadierendMitStorage(
   ctx: PluginBackendKontext,
   reelId: string
 ): Promise<void> {
+  if (ctx.grants) {
+    const bestehendeShares = await ladeVideoSharesFuerReel(ctx.db, reelId);
+    for (const share of bestehendeShares) {
+      await ctx.grants
+        .revoke({
+          resourceType: 'reel',
+          resourceId: reelId,
+          grantee: share.targetScope,
+        })
+        .catch(() => undefined);
+    }
+  }
+
   const objRes = await ctx.db.query<{ s3_key: string; file_size_bytes: number }>(
     `SELECT DISTINCT s3_key, file_size_bytes FROM mod_video_play_angles WHERE reel_id = $1`,
     [reelId]
@@ -561,6 +658,19 @@ async function loescheReelKaskadierendMitStorage(
   await ctx.db.query(`DELETE FROM mod_video_media_reels WHERE id = $1`, [reelId]);
 }
 
+async function ladeCoreGrantRechteFuerReel(
+  ctx: PluginBackendKontext,
+  reelId: string
+): Promise<GrantPermission[]> {
+  if (!ctx.grants) return [];
+  try {
+    const grants = await ctx.grants.listAccessibleForCurrentUser('reel');
+    return grants.filter((g) => g.resourceId === reelId).map((g) => g.permission);
+  } catch {
+    return [];
+  }
+}
+
 async function loeseReelZugriffFuerTeamAuf(
   ctx: PluginBackendKontext,
   reelId: string
@@ -574,18 +684,21 @@ async function loeseReelZugriffFuerTeamAuf(
     ref_count: number;
     owner_club_id: string;
     owner_team_id: string;
+    owner_space_id?: string;
     owner_team_name: string;
     owner_scope?: string;
     created_by_user_id?: string;
     storage_prefix?: string;
+    storage_node_id?: string;
+    event_uri?: string | null;
     share_scope: ReelShareScope;
     club_wide_access_mode: Exclude<ReelAccessMode, 'OWNER'>;
     total_size_bytes: number;
     created_by: string;
     created_at: string;
   }>(
-    `SELECT id, ref_count, owner_club_id, owner_team_id, owner_team_name,
-            owner_scope, created_by_user_id, storage_prefix,
+    `SELECT id, ref_count, owner_club_id, owner_team_id, owner_space_id, owner_team_name,
+            owner_scope, created_by_user_id, storage_prefix, storage_node_id, event_uri,
             share_scope, club_wide_access_mode, total_size_bytes, created_by, created_at
      FROM mod_video_media_reels
      WHERE id = $1 LIMIT 1`,
@@ -593,7 +706,10 @@ async function loeseReelZugriffFuerTeamAuf(
   );
 
   const media = mediaRes.rows[0];
-  const allShares = await ladeVideoSharesFuerReel(ctx.db, reelId);
+  const [allShares, coreGrantPermissions] = await Promise.all([
+    ladeVideoSharesFuerReel(ctx.db, reelId),
+    ladeCoreGrantRechteFuerReel(ctx, reelId),
+  ]);
   const matchingShares = allShares.filter((s) => zielScopes.includes(s.targetScope));
 
   const directRes = await ctx.db.query<{
@@ -610,13 +726,14 @@ async function loeseReelZugriffFuerTeamAuf(
     shared_from_team_id: string | null;
     shared_from_team_name: string | null;
     allowed_fields_json: unknown;
+    allowed_tags_json?: unknown;
     created_by: string;
     created_at: string;
     updated_at: string;
   }>(
     `SELECT id, reel_id, team_id, club_id, season, title, category, event_date, visibility,
             access_mode, shared_from_team_id, shared_from_team_name, allowed_fields_json,
-            created_by, created_at, updated_at
+            allowed_tags_json, created_by, created_at, updated_at
      FROM mod_video_team_reel_access
      WHERE reel_id = $1 AND team_id = $2 LIMIT 1`,
     [reelId, workspaceId]
@@ -625,22 +742,26 @@ async function loeseReelZugriffFuerTeamAuf(
   const berechneRechte = (
     ownerScope: string,
     createdByUserId: string,
-    ownerTeamId: string | null,
+    ownerSpaceId: string | null,
+    shareScope: ReelShareScope | null,
+    allowedTags: string[] | null,
     legacyAccessMode: ReelAccessMode | null
   ) =>
     ermittleEffektiveVideoRechte({
       ownerScope,
       createdByUserId,
-      ownerTeamId,
+      ownerSpaceId,
       activeScope,
       userUuid: ctx.user.uuid,
       istSysadmin: ctx.user.istSysadmin,
-      clubId: ctx.club?.id ?? null,
-      teamId: ctx.team?.id ?? null,
-      clubRolle: ctx.clubRolle,
-      effektiveTeamRolle: ctx.effektiveTeamRolle,
+      spaceId: ctx.space?.id ?? null,
+      effectiveRole: ctx.effectiveRole,
+      userTags: ctx.userTags,
       isReadOnly: ctx.isReadOnly,
+      shareScope,
+      allowedTags,
       matchingShares,
+      coreGrantPermissions,
       legacyAccessMode,
     });
 
@@ -648,13 +769,27 @@ async function loeseReelZugriffFuerTeamAuf(
     const acc = directRes.rows[0];
     const accessMode: ReelAccessMode =
       acc.access_mode || (acc.shared_from_team_id ? 'READ_ONLY' : 'OWNER');
-    const clubId = acc.club_id || media?.owner_club_id || ctx.club?.id || '';
-    const ownerScope =
-      media?.owner_scope || (clubId ? `club:${clubId}` : `user:${media?.created_by_user_id || acc.created_by}`);
+    const rootSpaceId = acc.club_id || media?.owner_club_id || ctx.space?.rootSpaceId || '';
+    const ownerSpaceId =
+      media?.owner_space_id || media?.owner_team_id || acc.shared_from_team_id || acc.team_id;
+    const ownerScope = normalisiereOwnerScope(
+      media?.owner_scope ||
+        (ownerSpaceId && !ownerSpaceId.startsWith('user:')
+          ? `space:${ownerSpaceId}`
+          : `user:${media?.created_by_user_id || acc.created_by}`)
+    );
     const createdByUserId = media?.created_by_user_id || media?.created_by || acc.created_by;
-    const ownerTeamId = media?.owner_team_id || acc.shared_from_team_id || acc.team_id;
     const storagePrefix = media?.storage_prefix || '';
-    const rechte = berechneRechte(ownerScope, createdByUserId, ownerTeamId, accessMode);
+    const allowedTags = parseJson<string[]>(acc.allowed_tags_json, []);
+    const shareScope = (media?.share_scope as ReelShareScope) || 'SPACE_MEMBERS';
+    const rechte = berechneRechte(
+      ownerScope,
+      createdByUserId,
+      ownerSpaceId,
+      shareScope,
+      allowedTags,
+      accessMode
+    );
     const playbackBridgeRequired = !kannDirektImScopeSignieren({
       ownerScope,
       storagePrefix,
@@ -665,18 +800,22 @@ async function loeseReelZugriffFuerTeamAuf(
       accessId: acc.id,
       reelId: acc.reel_id,
       teamId: acc.team_id,
-      clubId,
+      clubId: rootSpaceId,
       ownerScope,
       createdByUserId,
       storagePrefix,
-      ownerTeamId,
-      ownerTeamName: media?.owner_team_name || acc.shared_from_team_name || ctx.team?.name || ctx.user.vollerName,
+      ownerTeamId: ownerSpaceId,
+      ownerTeamName:
+        media?.owner_team_name || acc.shared_from_team_name || ctx.space?.name || ctx.user.vollerName,
       season: acc.season,
       title: acc.title,
       category: acc.category,
       eventDate: acc.event_date,
+      eventUri: media?.event_uri ?? null,
+      storageNodeId: media?.storage_node_id || 'default',
+      allowedTags,
       visibility: normalisiereSichtbarkeit(acc.visibility),
-      shareScope: (media?.share_scope as ReelShareScope) || 'TEAM_ONLY',
+      shareScope,
       clubWideAccessMode:
         (media?.club_wide_access_mode as Exclude<ReelAccessMode, 'OWNER'>) || 'READ_ONLY',
       accessMode,
@@ -696,14 +835,23 @@ async function loeseReelZugriffFuerTeamAuf(
     };
   }
 
-  // Expliziter Zero-Copy-Share (mod_video_shares) oder CLUB_WIDE-Freigabe prüfen
-  const istClubWideMatch = Boolean(
-    media && media.share_scope === 'CLUB_WIDE' && ctx.club && media.owner_club_id === ctx.club.id
+  // Hybrid-Zugriff: Core ctx.grants, mod_video_shares oder Legacy CLUB_WIDE im selben Root-Space
+  const istRootSpaceMatch = Boolean(
+    media &&
+      ctx.space &&
+      media.owner_club_id &&
+      media.owner_club_id === ctx.space.rootSpaceId
   );
-  const istOwnerClubAdmin = Boolean(
-    media && ctx.club && media.owner_club_id === ctx.club.id && istClubAdminKontext(ctx)
-  );
-  if (media && (matchingShares.length > 0 || istClubWideMatch || istOwnerClubAdmin)) {
+  const istClubWideMatch = Boolean(istRootSpaceMatch && media?.share_scope === 'CLUB_WIDE');
+  const istRootSpaceAdmin = Boolean(istRootSpaceMatch && istSpaceAdminKontext(ctx));
+
+  if (
+    media &&
+    (matchingShares.length > 0 ||
+      coreGrantPermissions.length > 0 ||
+      istClubWideMatch ||
+      istRootSpaceAdmin)
+  ) {
     const ownerAccRes = await ctx.db.query<{
       id: string;
       team_id: string;
@@ -713,11 +861,13 @@ async function loeseReelZugriffFuerTeamAuf(
       category: VideoKategorie;
       event_date: string;
       visibility: SichtbarkeitsStufe;
+      allowed_tags_json?: unknown;
       created_by: string;
       created_at: string;
       updated_at: string;
     }>(
-      `SELECT id, team_id, club_id, season, title, category, event_date, visibility, created_by, created_at, updated_at
+      `SELECT id, team_id, club_id, season, title, category, event_date, visibility,
+              allowed_tags_json, created_by, created_at, updated_at
        FROM mod_video_team_reel_access
        WHERE reel_id = $1 AND (access_mode = 'OWNER' OR shared_from_team_id IS NULL)
        LIMIT 1`,
@@ -725,13 +875,17 @@ async function loeseReelZugriffFuerTeamAuf(
     );
     if (ownerAccRes.rows.length > 0) {
       const ownerAcc = ownerAccRes.rows[0];
-      const ownerScope =
+      const ownerSpaceId = media.owner_space_id || media.owner_team_id || ownerAcc.team_id;
+      const ownerScope = normalisiereOwnerScope(
         media.owner_scope ||
-        (media.owner_club_id ? `club:${media.owner_club_id}` : `user:${media.created_by_user_id || media.created_by}`);
+          (ownerSpaceId && !ownerSpaceId.startsWith('user:')
+            ? `space:${ownerSpaceId}`
+            : `user:${media.created_by_user_id || media.created_by}`)
+      );
       const createdByUserId = media.created_by_user_id || media.created_by || ownerAcc.created_by;
-      const ownerTeamId = media.owner_team_id || ownerAcc.team_id;
       const storagePrefix = media.storage_prefix || '';
-      const mode: ReelAccessMode = istOwnerClubAdmin
+      const allowedTags = parseJson<string[]>(ownerAcc.allowed_tags_json, []);
+      const mode: ReelAccessMode = istRootSpaceAdmin
         ? 'OWNER'
         : istClubWideMatch && media.club_wide_access_mode === 'OWN_BREAKDOWN'
           ? 'OWN_BREAKDOWN'
@@ -739,8 +893,10 @@ async function loeseReelZugriffFuerTeamAuf(
       const rechte = berechneRechte(
         ownerScope,
         createdByUserId,
-        ownerTeamId,
-        istClubWideMatch || istOwnerClubAdmin ? mode : null
+        ownerSpaceId,
+        media.share_scope || 'SPACE_MEMBERS',
+        allowedTags,
+        istClubWideMatch || istRootSpaceAdmin ? mode : null
       );
       if (!rechte.canView) return null;
 
@@ -753,25 +909,28 @@ async function loeseReelZugriffFuerTeamAuf(
       });
 
       return {
-        accessId: matchingShares[0]?.id ?? `club-virtual-${reelId}-${workspaceId}`,
+        accessId: matchingShares[0]?.id ?? `space-virtual-${reelId}-${workspaceId}`,
         reelId,
         teamId: workspaceId,
-        clubId: ctx.club?.id ?? media.owner_club_id ?? '',
+        clubId: ctx.space?.rootSpaceId ?? media.owner_club_id ?? '',
         ownerScope,
         createdByUserId,
         storagePrefix,
-        ownerTeamId,
+        ownerTeamId: ownerSpaceId,
         ownerTeamName: media.owner_team_name || 'Geteilt',
         season: ownerAcc.season,
         title: ownerAcc.title,
         category: ownerAcc.category,
         eventDate: ownerAcc.event_date,
+        eventUri: media.event_uri ?? null,
+        storageNodeId: media.storage_node_id || 'default',
+        allowedTags,
         visibility: normalisiereSichtbarkeit(ownerAcc.visibility),
-        shareScope: media.share_scope || 'TEAM_ONLY',
+        shareScope: media.share_scope || 'SPACE_MEMBERS',
         clubWideAccessMode:
           media.club_wide_access_mode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY',
         accessMode: rechte.canManage && !rechte.isOwner ? 'OWN_BREAKDOWN' : mode,
-        sharedFromTeamId: ownerTeamId,
+        sharedFromTeamId: ownerSpaceId,
         sharedFromTeamName: media.owner_team_name || ownerScope,
         allowedFields: shareAllowedFields,
         refCount: Number(media.ref_count ?? 1),
@@ -779,7 +938,8 @@ async function loeseReelZugriffFuerTeamAuf(
         createdBy: ownerAcc.created_by,
         createdAt: ownerAcc.created_at,
         updatedAt: ownerAcc.updated_at,
-        istVirtuellerClubZugriff: istClubWideMatch && matchingShares.length === 0,
+        istVirtuellerClubZugriff:
+          istClubWideMatch && matchingShares.length === 0 && coreGrantPermissions.length === 0,
         effectivePermissions: rechte.permissions,
         isOwner: rechte.isOwner,
         canDelete: rechte.canDelete,
@@ -800,17 +960,24 @@ function darfBenutzerReelSehen(ctx: PluginBackendKontext, zugriff: GeloesterReel
     return (
       ctx.user.uuid === zugriff.createdByUserId ||
       ctx.user.uuid === zugriff.createdBy ||
-      istTeamAdminKontext(ctx) ||
-      istClubAdminKontext(ctx)
+      istStaffOderAdminRolle(ctx.effectiveRole) ||
+      istSpaceAdminKontext(ctx)
     );
   }
-  if (istStaffOderAdminRolle(ctx.effektiveTeamRolle) || istClubAdminKontext(ctx)) {
+  if (istStaffOderAdminRolle(ctx.effectiveRole) || istSpaceAdminKontext(ctx)) {
     return true;
+  }
+  if (
+    zugriff.shareScope === 'SELECTED_TAGS' &&
+    zugriff.allowedTags &&
+    zugriff.allowedTags.length > 0
+  ) {
+    return hatPassendenSpaceTag(zugriff.allowedTags, ctx.userTags);
   }
   return istAnmerkungFuerBenutzerSichtbar(
     zugriff.visibility,
-    ctx.effektiveTeamRolle,
-    ctx.userGroups,
+    ctx.effectiveRole,
+    ctx.userTags,
     true,
     zugriff.createdByUserId,
     ctx.user.uuid
@@ -827,6 +994,7 @@ async function aktualisiereReelFreigabeLogik(
   reelId: string,
   payload: {
     shareScope?: ReelShareScope;
+    allowedTags?: string[];
     clubWideAccessMode?: Exclude<ReelAccessMode, 'OWNER'>;
     sharedTeams?: Array<{
       teamId: string;
@@ -840,9 +1008,10 @@ async function aktualisiereReelFreigabeLogik(
     id: string;
     owner_club_id: string;
     owner_team_id: string;
+    owner_space_id?: string;
     owner_team_name: string;
   }>(
-    `SELECT id, owner_club_id, owner_team_id, owner_team_name
+    `SELECT id, owner_club_id, owner_team_id, owner_space_id, owner_team_name
      FROM mod_video_media_reels WHERE id = $1 LIMIT 1`,
     [reelId]
   );
@@ -850,11 +1019,7 @@ async function aktualisiereReelFreigabeLogik(
     return { status: 404, body: { fehler: 'Video-Reel nicht gefunden.' } };
   }
   const media = mediaRes.rows[0];
-  const clubId = media.owner_club_id || ctx.club?.id || '';
-
-  if (ctx.club && media.owner_club_id && media.owner_club_id !== ctx.club.id) {
-    return { status: 403, body: { fehler: 'Reel gehört zu einem anderen Verein.' } };
-  }
+  const rootSpaceId = media.owner_club_id || ctx.space?.rootSpaceId || '';
 
   const ownerAccRes = await ctx.db.query<{
     id: string;
@@ -876,11 +1041,13 @@ async function aktualisiereReelFreigabeLogik(
     return { status: 404, body: { fehler: 'Eigentümer-Eintrag des Reels nicht gefunden.' } };
   }
   const ownerAcc = ownerAccRes.rows[0];
-  const ownerTeamId = media.owner_team_id || ownerAcc.team_id;
-  const ownerTeamName = media.owner_team_name || ctx.team?.name || ownerTeamId;
+  const ownerSpaceId = media.owner_space_id || media.owner_team_id || ownerAcc.team_id;
+  const ownerSpaceName = media.owner_team_name || ctx.space?.name || ownerSpaceId;
 
   const erlaubteScopes: ReelShareScope[] = [
     'PRIVATE_ADMIN',
+    'SPACE_MEMBERS',
+    'SELECTED_TAGS',
     'TEAM_ONLY',
     'CLUB_WIDE',
     'SELECTED_TEAMS',
@@ -888,9 +1055,12 @@ async function aktualisiereReelFreigabeLogik(
   const shareScope: ReelShareScope =
     payload.shareScope && erlaubteScopes.includes(payload.shareScope)
       ? payload.shareScope
-      : 'TEAM_ONLY';
+      : 'SPACE_MEMBERS';
   const clubWideAccessMode: Exclude<ReelAccessMode, 'OWNER'> =
     payload.clubWideAccessMode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY';
+  const allowedTags = Array.isArray(payload.allowedTags)
+    ? payload.allowedTags.map((t) => String(t).trim()).filter(Boolean)
+    : null;
 
   const now = new Date().toISOString();
 
@@ -900,12 +1070,32 @@ async function aktualisiereReelFreigabeLogik(
          club_wide_access_mode = $2,
          owner_club_id = COALESCE(NULLIF(owner_club_id, ''), $3),
          owner_team_id = COALESCE(NULLIF(owner_team_id, ''), $4),
+         owner_space_id = COALESCE(NULLIF(owner_space_id, ''), $4),
          owner_team_name = COALESCE(NULLIF(owner_team_name, ''), $5)
      WHERE id = $6`,
-    [shareScope, clubWideAccessMode, clubId, ownerTeamId, ownerTeamName, reelId]
+    [shareScope, clubWideAccessMode, rootSpaceId, ownerSpaceId, ownerSpaceName, reelId]
   );
 
-  // Ziel-Teams für SELECTED_TEAMS synchronisieren; bei PRIVATE_ADMIN / TEAM_ONLY entfernen
+  // Space-Grundsichtbarkeit (allowed_tags_json) auf Eigentümer-Zugriffszeile pflegen
+  if (allowedTags !== null || shareScope !== 'SELECTED_TAGS') {
+    await ctx.db
+      .query(
+        `UPDATE mod_video_team_reel_access
+         SET allowed_tags_json = $1::jsonb,
+             visibility = $2,
+             updated_at = $3
+         WHERE id = $4`,
+        [
+          shareScope === 'SELECTED_TAGS' ? JSON.stringify(allowedTags ?? []) : null,
+          shareScope === 'PRIVATE_ADMIN' ? 'STAFF_ONLY' : 'ALL_MEMBERS',
+          now,
+          ownerAcc.id,
+        ]
+      )
+      .catch(() => undefined);
+  }
+
+  // Legacy-Team-Access-Zeilen bei SELECTED_TEAMS synchronisieren bzw. bereinigen
   const bestehendeShares = await ctx.db.query<{
     id: string;
     team_id: string;
@@ -914,7 +1104,7 @@ async function aktualisiereReelFreigabeLogik(
     `SELECT id, team_id, access_mode
      FROM mod_video_team_reel_access
      WHERE reel_id = $1 AND team_id <> $2`,
-    [reelId, ownerTeamId]
+    [reelId, ownerSpaceId]
   );
 
   if (shareScope === 'SELECTED_TEAMS') {
@@ -924,7 +1114,7 @@ async function aktualisiereReelFreigabeLogik(
     >();
     for (const st of payload.sharedTeams ?? []) {
       const tid = (st.teamId ?? '').trim();
-      if (!tid || tid === ownerTeamId) continue;
+      if (!tid || tid === ownerSpaceId) continue;
       gewuenscht.set(tid, {
         teamName: st.teamName,
         accessMode: st.accessMode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY',
@@ -932,17 +1122,15 @@ async function aktualisiereReelFreigabeLogik(
       });
     }
 
-    // Entfernte Teams bereinigen
     for (const alt of bestehendeShares.rows) {
       if (!gewuenscht.has(alt.team_id)) {
         await ctx.db.query(`DELETE FROM mod_video_team_reel_access WHERE id = $1`, [alt.id]);
       }
     }
 
-    // Neue / geänderte Teams anlegen oder aktualisieren
     const altByTeam = new Map(bestehendeShares.rows.map((r) => [r.team_id, r]));
-    for (const [targetTeamId, cfg] of gewuenscht.entries()) {
-      const vorhanden = altByTeam.get(targetTeamId);
+    for (const [targetSpaceId, cfg] of gewuenscht.entries()) {
+      const vorhanden = altByTeam.get(targetSpaceId);
       if (vorhanden) {
         await ctx.db.query(
           `UPDATE mod_video_team_reel_access
@@ -958,22 +1146,22 @@ async function aktualisiereReelFreigabeLogik(
       } else {
         await ctx.db.query(
           `INSERT INTO mod_video_team_reel_access (
-             id, team_id, club_id, reel_id, season, title, category, event_date, visibility,
+             id, team_id, space_id, club_id, reel_id, season, title, category, event_date, visibility,
              access_mode, shared_from_team_id, shared_from_team_name, allowed_fields_json,
              created_by, created_at, updated_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ALL_MEMBERS', $9, $10, $11, $12::jsonb, $13, $14, $14)`,
+           ) VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, 'ALL_MEMBERS', $9, $10, $11, $12::jsonb, $13, $14, $14)`,
           [
             `acc-${crypto.randomUUID()}`,
-            targetTeamId,
-            clubId,
+            targetSpaceId,
+            rootSpaceId,
             reelId,
             ownerAcc.season,
             ownerAcc.title,
             ownerAcc.category,
             ownerAcc.event_date,
             cfg.accessMode,
-            ownerTeamId,
-            ownerTeamName,
+            ownerSpaceId,
+            ownerSpaceName,
             cfg.allowedFields ? JSON.stringify(cfg.allowedFields) : null,
             ctx.user.uuid,
             now,
@@ -985,20 +1173,24 @@ async function aktualisiereReelFreigabeLogik(
         await klonePlaysZeroCopyFuerTeam(
           ctx.db,
           reelId,
-          ownerTeamId,
-          targetTeamId,
+          ownerSpaceId,
+          targetSpaceId,
           cfg.allowedFields ?? null,
           now
         );
       }
     }
-  } else if (shareScope === 'PRIVATE_ADMIN' || shareScope === 'TEAM_ONLY') {
+  } else if (
+    shareScope === 'PRIVATE_ADMIN' ||
+    shareScope === 'TEAM_ONLY' ||
+    shareScope === 'SPACE_MEMBERS' ||
+    shareScope === 'SELECTED_TAGS'
+  ) {
     for (const alt of bestehendeShares.rows) {
       await ctx.db.query(`DELETE FROM mod_video_team_reel_access WHERE id = $1`, [alt.id]);
     }
   }
 
-  // Zero-Copy ref_count exakt mit Anzahl der Zugriffszeilen abgleichen
   const countRes = await ctx.db.query<{ cnt: number }>(
     `SELECT COUNT(*)::int AS cnt FROM mod_video_team_reel_access WHERE reel_id = $1`,
     [reelId]
@@ -1019,6 +1211,7 @@ export const backendPlugin: SidelineBackendPlugin = {
     { name: '002_video_annotations_and_sharing.sql', sql: sql002 },
     { name: '003_sdk_v2_club_sharing_and_seasons.sql', sql: sql003 },
     { name: '004_ownership_shares_and_user_scope.sql', sql: sql004 },
+    { name: '005_sdk_v3_unified_spaces_and_slots.sql', sql: sql005 },
   ],
 
   async handleRequest(req, ctx): Promise<RouteAntwort> {
@@ -1026,18 +1219,16 @@ export const backendPlugin: SidelineBackendPlugin = {
     const method = req.method.toUpperCase();
     const activeScope = ermittleAktivenScope(ctx);
     const istUserScope = activeScope.type === 'user';
-    const istClubScopeOhneTeam = activeScope.type === 'club' && !ctx.team;
-    const istClubAdmin = istClubAdminKontext(ctx);
-    const istTeamAdmin = istTeamAdminKontext(ctx) || istUserScope;
+    const istSpaceAdmin = istSpaceAdminKontext(ctx);
+    const istClubAdmin = istSpaceAdmin;
+    const istTeamAdmin = istSpaceAdmin || istUserScope;
     const istStaffOderAdmin =
-      istUserScope ||
-      istClubAdmin ||
-      istStaffOderAdminRolle(ctx.effektiveTeamRolle);
+      istUserScope || istSpaceAdmin || istStaffOderAdminRolle(ctx.effectiveRole);
     const storageStatus = ermittleScopeSpeicherInfo(ctx);
     const ownerScopeAktuell = ermittleOwnerScope(ctx);
 
-    if (ctx.club && ctx.team) {
-      await registriereAktuellesTeam(ctx);
+    if (ctx.space) {
+      await registriereAktuellenSpace(ctx);
     }
 
     // --- 0a. Speicher- & Zero-Storage-Status für aktuellen activeScope (#13) ---
@@ -1139,67 +1330,95 @@ export const backendPlugin: SidelineBackendPlugin = {
       };
     }
 
-    // --- 1. Vereinsweite Endpunkte (Club-Scope & Vereins-Team-Liste, #10) ---
-    if (method === 'GET' && pfad === '/club/teams') {
-      if (!ctx.club) {
-        return { status: 400, body: { fehler: 'Kein Vereins-Kontext vorhanden.' } };
+    // --- 1. Space-Verwaltung (Space-Mediathek & bekannte Spaces, inkl. Legacy-Aliase /club/*) ---
+    if (method === 'GET' && (pfad === '/space/spaces' || pfad === '/club/teams')) {
+      const rootId = ctx.space?.rootSpaceId ?? '';
+      const bekannteSpaces = new Map<string, ClubTeamInfo>();
+
+      for (const ms of ctx.memberSpaces ?? []) {
+        bekannteSpaces.set(ms.spaceId, {
+          clubId: ms.rootSpaceId,
+          teamId: ms.spaceId,
+          spaceId: ms.spaceId,
+          teamName: ms.name,
+          teamSlug: ms.slug,
+          teamStatus: ms.status,
+          lastSeenAt: new Date().toISOString(),
+        });
       }
-      const res = await ctx.db.query<{
-        club_id: string;
-        team_id: string;
-        team_name: string;
-        team_slug: string;
-        team_status: 'ACTIVE' | 'ARCHIVED';
-        last_seen_at: string;
-      }>(
-        `SELECT club_id, team_id, team_name, team_slug, team_status, last_seen_at
-         FROM mod_video_club_teams
-         WHERE club_id = $1
-         ORDER BY team_name ASC`,
-        [ctx.club.id]
-      );
-      const teams: ClubTeamInfo[] = res.rows.map((r) => ({
-        clubId: r.club_id,
-        teamId: r.team_id,
-        teamName: r.team_name,
-        teamSlug: r.team_slug,
-        teamStatus: r.team_status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE',
-        lastSeenAt: r.last_seen_at,
-      }));
-      return { status: 200, body: { teams } };
+
+      if (rootId) {
+        try {
+          const res = await ctx.db.query<{
+            club_id: string;
+            team_id: string;
+            team_name: string;
+            team_slug: string;
+            team_status: 'ACTIVE' | 'ARCHIVED' | 'LOCKED';
+            last_seen_at: string;
+          }>(
+            `SELECT club_id, team_id, team_name, team_slug, team_status, last_seen_at
+             FROM mod_video_club_teams
+             WHERE club_id = $1
+             ORDER BY team_name ASC`,
+            [rootId]
+          );
+          for (const r of res.rows) {
+            if (!bekannteSpaces.has(r.team_id)) {
+              bekannteSpaces.set(r.team_id, {
+                clubId: r.club_id,
+                teamId: r.team_id,
+                spaceId: r.team_id,
+                teamName: r.team_name,
+                teamSlug: r.team_slug,
+                teamStatus: r.team_status ?? 'ACTIVE',
+                lastSeenAt: r.last_seen_at,
+              });
+            }
+          }
+        } catch {
+          // Fallback auf memberSpaces
+        }
+      }
+
+      return { status: 200, body: { teams: Array.from(bekannteSpaces.values()) } };
     }
 
-    if (method === 'GET' && pfad === '/club/reels') {
-      if (!ctx.club) {
-        return { status: 400, body: { fehler: 'Kein Vereins-Kontext vorhanden.' } };
+    if (method === 'GET' && (pfad === '/space/reels' || pfad === '/club/reels')) {
+      if (!ctx.space) {
+        return { status: 400, body: { fehler: 'Kein Space-Kontext vorhanden.' } };
       }
-      if (!istClubAdmin) {
+      if (!istSpaceAdmin) {
         return {
           status: 403,
-          body: { fehler: 'Nur Vereins-Admins dürfen alle Videos des Vereins verwalten.' },
+          body: { fehler: 'Nur Space-Admins dürfen die Space-Mediathek verwalten.' },
         };
       }
 
+      const rootId = ctx.space.rootSpaceId;
       const [teamsRes, mediaRes] = await Promise.all([
         ctx.db.query<{
           club_id: string;
           team_id: string;
           team_name: string;
           team_slug: string;
-          team_status: 'ACTIVE' | 'ARCHIVED';
+          team_status: 'ACTIVE' | 'ARCHIVED' | 'LOCKED';
           last_seen_at: string;
         }>(
           `SELECT club_id, team_id, team_name, team_slug, team_status, last_seen_at
            FROM mod_video_club_teams
            WHERE club_id = $1
            ORDER BY team_name ASC`,
-          [ctx.club.id]
+          [rootId]
         ),
         ctx.db.query<{
           reel_id: string;
           owner_club_id: string;
           owner_team_id: string;
+          owner_space_id?: string;
           owner_team_name: string;
+          event_uri?: string | null;
+          storage_node_id?: string;
           share_scope: ReelShareScope;
           club_wide_access_mode: Exclude<ReelAccessMode, 'OWNER'>;
           ref_count: number;
@@ -1213,16 +1432,17 @@ export const backendPlugin: SidelineBackendPlugin = {
           created_at: string;
           updated_at: string;
         }>(
-          `SELECT m.id AS reel_id, m.owner_club_id, m.owner_team_id, m.owner_team_name,
-                  m.share_scope, m.club_wide_access_mode, m.ref_count, m.total_size_bytes,
+          `SELECT m.id AS reel_id, m.owner_club_id, m.owner_team_id, m.owner_space_id, m.owner_team_name,
+                  m.event_uri, m.storage_node_id, m.share_scope, m.club_wide_access_mode,
+                  m.ref_count, m.total_size_bytes,
                   a.season, a.title, a.category, a.event_date, a.visibility,
                   a.created_by, a.created_at, a.updated_at
            FROM mod_video_media_reels m
            JOIN mod_video_team_reel_access a
              ON a.reel_id = m.id AND (a.access_mode = 'OWNER' OR a.shared_from_team_id IS NULL)
-           WHERE m.owner_club_id = $1 OR a.club_id = $1
+           WHERE m.owner_club_id = $1 OR m.owner_space_id = $2 OR a.club_id = $1 OR a.team_id = $2
            ORDER BY a.event_date DESC, a.created_at DESC`,
-          [ctx.club.id]
+          [rootId, ctx.space.id]
         ),
       ]);
 
@@ -1230,6 +1450,7 @@ export const backendPlugin: SidelineBackendPlugin = {
       const reels: ClubReelUebersicht[] = [];
 
       for (const row of mediaRes.rows) {
+        const ownerSpaceId = row.owner_space_id || row.owner_team_id;
         const [sharesRes, metaRes] = await Promise.all([
           ctx.db.query<{
             team_id: string;
@@ -1239,7 +1460,7 @@ export const backendPlugin: SidelineBackendPlugin = {
             `SELECT team_id, access_mode, allowed_fields_json
              FROM mod_video_team_reel_access
              WHERE reel_id = $1 AND team_id <> $2`,
-            [row.reel_id, row.owner_team_id]
+            [row.reel_id, ownerSpaceId]
           ),
           ctx.db.query<{ play_count: number; angle_code: string | null }>(
             `SELECT COUNT(DISTINCT p.id)::int AS play_count,
@@ -1247,7 +1468,7 @@ export const backendPlugin: SidelineBackendPlugin = {
              FROM mod_video_plays p
              LEFT JOIN mod_video_play_angles ang ON ang.play_id = p.id
              WHERE p.reel_id = $1 AND p.team_id = $2`,
-            [row.reel_id, row.owner_team_id]
+            [row.reel_id, ownerSpaceId]
           ),
         ]);
 
@@ -1263,15 +1484,18 @@ export const backendPlugin: SidelineBackendPlugin = {
 
         reels.push({
           reelId: row.reel_id,
-          ownerClubId: row.owner_club_id || ctx.club.id,
-          ownerTeamId: row.owner_team_id,
-          ownerTeamName: row.owner_team_name || teamMap.get(row.owner_team_id) || row.owner_team_id,
+          ownerClubId: row.owner_club_id || rootId,
+          ownerSpaceId,
+          ownerTeamId: ownerSpaceId,
+          ownerTeamName: row.owner_team_name || teamMap.get(ownerSpaceId) || ownerSpaceId,
           season: row.season,
           title: row.title,
           category: row.category,
           eventDate: row.event_date,
+          eventUri: row.event_uri ?? null,
+          storageNodeId: row.storage_node_id || 'default',
           visibility: normalisiereSichtbarkeit(row.visibility),
-          shareScope: (row.share_scope as ReelShareScope) || 'TEAM_ONLY',
+          shareScope: (row.share_scope as ReelShareScope) || 'SPACE_MEMBERS',
           clubWideAccessMode:
             row.club_wide_access_mode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY',
           sharedTeams,
@@ -1288,9 +1512,10 @@ export const backendPlugin: SidelineBackendPlugin = {
       const teams: ClubTeamInfo[] = teamsRes.rows.map((r) => ({
         clubId: r.club_id,
         teamId: r.team_id,
+        spaceId: r.team_id,
         teamName: r.team_name,
         teamSlug: r.team_slug,
-        teamStatus: r.team_status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE',
+        teamStatus: r.team_status ?? 'ACTIVE',
         lastSeenAt: r.last_seen_at,
       }));
 
@@ -1299,29 +1524,46 @@ export const backendPlugin: SidelineBackendPlugin = {
         body: {
           reels,
           teams,
-          speicher: ctx.club.speicher ?? null,
+          speicher: ctx.space.speicher ?? {
+            nodeId: ctx.space.storageNodeId,
+            quotaBytes: ctx.space.storageQuotaBytes,
+            usedBytes: ctx.space.storageUsedBytes,
+            softLimitPercent: ctx.space.storageSoftLimitPercent,
+            auslastungProzent:
+              ctx.space.storageQuotaBytes && ctx.space.storageQuotaBytes > 0
+                ? Math.round((ctx.space.storageUsedBytes / ctx.space.storageQuotaBytes) * 100)
+                : null,
+            softLimitErreicht: false,
+            hardLimitErreicht: false,
+          },
         },
       };
     }
 
-    const clubSharingMatch = pfad.match(/^\/club\/reels\/([^/]+)\/sharing$/);
+    const clubSharingMatch = pfad.match(/^\/(?:space|club)\/reels\/([^/]+)\/sharing$/);
     if (method === 'PATCH' && clubSharingMatch) {
-      if (!istClubAdmin) {
+      if (ctx.isReadOnly) {
+        return erstelleSchreibschutzAntwort(ctx);
+      }
+      if (!istSpaceAdmin) {
         return {
           status: 403,
-          body: { fehler: 'Nur Vereins-Admins dürfen vereinsweite Freigaben ändern.' },
+          body: { fehler: 'Nur Space-Admins dürfen Space-Freigaben ändern.' },
         };
       }
       const reelId = decodeURIComponent(clubSharingMatch[1]);
       return aktualisiereReelFreigabeLogik(ctx, reelId, (req.body ?? {}) as never);
     }
 
-    const clubDeleteMatch = pfad.match(/^\/club\/reels\/([^/]+)$/);
+    const clubDeleteMatch = pfad.match(/^\/(?:space|club)\/reels\/([^/]+)$/);
     if (method === 'DELETE' && clubDeleteMatch) {
-      if (!istClubAdmin) {
+      if (ctx.isReadOnly) {
+        return erstelleSchreibschutzAntwort(ctx);
+      }
+      if (!istSpaceAdmin) {
         return {
           status: 403,
-          body: { fehler: 'Nur Vereins-Admins dürfen Reels vereinsweit löschen.' },
+          body: { fehler: 'Nur Space-Admins dürfen Reels zentral löschen.' },
         };
       }
       const reelId = decodeURIComponent(clubDeleteMatch[1]);
@@ -1329,16 +1571,20 @@ export const backendPlugin: SidelineBackendPlugin = {
       return { status: 200, body: { ok: true } };
     }
 
-    // --- Multi-Scope-Workspace: user:<uuid> | club:<id> | team:<id> (#12 / #13) ---
-    // Globaler Archiv-Lesemodus-Schutz (HTTP 409) für alle mutierenden Team-Routen
-    if (ctx.isReadOnly && istSchreibMethode(method)) {
-      return READ_ONLY_ANTWORT;
+    // --- Multi-Scope-Workspace: user:<uuid> | space:<id> (SDK v3.0) ---
+    // Globaler Schreibschutz (HTTP 409 ARCHIVED / 423 LOCKED / 403 GUEST) für mutierende Routen.
+    // Ausnahme: Ebene-2-Cross-Scope-Kopie (`POST /reels/:id/storage/copy-to-scope`) darf aus
+    // archivierten/gesperrten Quell-Spaces herauslesen (Ziel-Prüfung erfolgt im StorageBroker).
+    const istCrossScopeKopiePfad =
+      method === 'POST' && /^\/reels\/[^/]+\/storage\/copy-to-scope$/.test(pfad);
+    if (ctx.isReadOnly && istSchreibMethode(method) && !istCrossScopeKopiePfad) {
+      return erstelleSchreibschutzAntwort(ctx);
     }
 
     const teamId = ermittleScopeWorkspaceId(ctx);
-    const clubId = ctx.club?.id ?? ctx.team?.clubId ?? '';
+    const clubId = ctx.space?.rootSpaceId ?? '';
     const scopeDisplayName =
-      ctx.team?.name ?? ctx.club?.name ?? ctx.user.vollerName ?? ctx.user.benutzername;
+      ctx.space?.name ?? ctx.user.vollerName ?? ctx.user.benutzername;
 
     // --- 2. Plugin-Saisons (SDK v2.0) ---
     if (method === 'GET' && pfad === '/seasons') {
@@ -1464,7 +1710,19 @@ export const backendPlugin: SidelineBackendPlugin = {
       return { status: 200, body: { schema: neuesSchema } };
     }
 
-    // --- 4. Storage Presigned & Multipart-Upload-Proxy (SDK v2.0 ctx.storage inkl. Quota) ---
+    // --- 4. Storage Multi-Pool & Presigned/Multipart-Upload-Proxy (SDK v3.0 ctx.storage) ---
+    if (method === 'GET' && pfad === '/storage/pools') {
+      if (!ctx.storage?.listAvailablePools) {
+        return { status: 200, body: { pools: [] } };
+      }
+      try {
+        const pools = await ctx.storage.listAvailablePools();
+        return { status: 200, body: { pools } };
+      } catch (err) {
+        return mappeStorageFehler(err);
+      }
+    }
+
     if (method === 'POST' && (pfad === '/storage/presign-upload' || pfad === '/s3/presign-upload')) {
       if (!istStaffOderAdmin) {
         return { status: 403, body: { fehler: 'Nur Staff, Admins oder Kontoinhaber dürfen Videos hochladen.' } };
@@ -1487,14 +1745,21 @@ export const backendPlugin: SidelineBackendPlugin = {
         objectPath?: string;
         contentType?: string;
         fileSizeBytes?: number;
+        sizeBytes?: number;
+        targetNodeId?: string;
+        entityUri?: string;
       };
       const objPath = bereinigeStorageObjektPfad(body.objectPath, ctx.storage.prefix);
       if (!objPath) return { status: 400, body: { fehler: 'Ungültiger objectPath.' } };
+      const sizeBytes = body.sizeBytes ?? body.fileSizeBytes;
       try {
         const signed = await ctx.storage.getSignedUploadUrl({
           objectPath: objPath,
           contentType: body.contentType,
-          fileSizeBytes: body.fileSizeBytes,
+          fileSizeBytes: sizeBytes,
+          sizeBytes,
+          ...(body.targetNodeId ? { targetNodeId: body.targetNodeId } : {}),
+          ...(body.entityUri ? { entityUri: body.entityUri } : {}),
         });
         return { status: 200, body: signed };
       } catch (err) {
@@ -1524,14 +1789,21 @@ export const backendPlugin: SidelineBackendPlugin = {
         objectPath?: string;
         contentType?: string;
         fileSizeBytes?: number;
+        sizeBytes?: number;
+        targetNodeId?: string;
+        entityUri?: string;
       };
       const objPath = bereinigeStorageObjektPfad(body.objectPath, ctx.storage.prefix);
       if (!objPath) return { status: 400, body: { fehler: 'Ungültiger objectPath.' } };
+      const sizeBytes = body.sizeBytes ?? body.fileSizeBytes;
       try {
         const init = await ctx.storage.initiateMultipartUpload({
           objectPath: objPath,
           contentType: body.contentType,
-          fileSizeBytes: body.fileSizeBytes,
+          fileSizeBytes: sizeBytes,
+          sizeBytes,
+          ...(body.targetNodeId ? { targetNodeId: body.targetNodeId } : {}),
+          ...(body.entityUri ? { entityUri: body.entityUri } : {}),
         });
         return { status: 200, body: init };
       } catch (err) {
@@ -1726,6 +1998,7 @@ export const backendPlugin: SidelineBackendPlugin = {
           targetLabel?: string;
           permissions?: VideoSharePermission[];
           allowedFields?: string[] | null;
+          expiresAt?: string | null;
         };
         const valid = validiereTargetScope(body.targetScope ?? '');
         if (!valid.ok) {
@@ -1734,24 +2007,53 @@ export const backendPlugin: SidelineBackendPlugin = {
         if (valid.scope === zugriff.ownerScope) {
           return {
             status: 400,
-            body: { fehler: 'Ein Video muss nicht mit seinem eigenen Owner-Scope geteilt werden.' },
+            body: { fehler: 'Ein Video muss nicht mit seinem eigenen Eigentümer-Scope geteilt werden.' },
           };
         }
         const permissions = normalisiereSharePermissions(body.permissions);
+        const coreGrantPermission = videoPermissionsZuCoreGrant(permissions);
         const label = (body.targetLabel ?? '').trim() || valid.scope;
         const allowedFields = Array.isArray(body.allowedFields) ? body.allowedFields : null;
+        const expiresAt = body.expiresAt ? String(body.expiresAt) : null;
         const id = `vsh-${crypto.randomUUID()}`;
         const now = new Date().toISOString();
+
+        // Hybrid-Sharing: Core Principal-Grant synchron anlegen
+        let coreGrantId: string | null = null;
+        if (ctx.grants) {
+          try {
+            const grantRecord = await ctx.grants.grant({
+              resourceType: 'reel',
+              resourceId: reelId,
+              grantee: valid.scope,
+              permission: coreGrantPermission,
+              expiresAt,
+            });
+            coreGrantId = grantRecord.id;
+          } catch (err) {
+            return {
+              status: 502,
+              body: {
+                fehler:
+                  err instanceof Error
+                    ? `Core-Freigabe (ctx.grants) fehlgeschlagen: ${err.message}`
+                    : 'Core-Freigabe (ctx.grants) fehlgeschlagen.',
+              },
+            };
+          }
+        }
 
         const res = await ctx.db.query<{ id: string }>(
           `INSERT INTO mod_video_shares (
              id, reel_id, target_scope, target_label, permissions_json, allowed_fields_json,
-             granted_by_user_id, created_at, updated_at
-           ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $8)
+             core_grant_id, expires_at, granted_by_user_id, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $10)
            ON CONFLICT (reel_id, target_scope) DO UPDATE SET
              target_label = EXCLUDED.target_label,
              permissions_json = EXCLUDED.permissions_json,
              allowed_fields_json = EXCLUDED.allowed_fields_json,
+             core_grant_id = EXCLUDED.core_grant_id,
+             expires_at = EXCLUDED.expires_at,
              granted_by_user_id = EXCLUDED.granted_by_user_id,
              updated_at = EXCLUDED.updated_at
            RETURNING id`,
@@ -1762,11 +2064,15 @@ export const backendPlugin: SidelineBackendPlugin = {
             label,
             JSON.stringify(permissions),
             allowedFields ? JSON.stringify(allowedFields) : null,
+            coreGrantId,
+            expiresAt,
             ctx.user.uuid,
             now,
           ]
         );
         const shareId = res.rows[0]?.id ?? id;
+        await ctx.metrics?.increment('share_created').catch(() => undefined);
+
         return {
           status: 201,
           body: {
@@ -1776,7 +2082,10 @@ export const backendPlugin: SidelineBackendPlugin = {
               targetScope: valid.scope,
               targetLabel: label,
               permissions,
+              coreGrantPermission,
+              coreGrantId,
               allowedFields,
+              expiresAt,
               grantedByUserId: ctx.user.uuid,
               createdAt: now,
               updatedAt: now,
@@ -1799,6 +2108,8 @@ export const backendPlugin: SidelineBackendPlugin = {
       const darfVerwalten =
         hatVideoRecht(zugriff.effectivePermissions, 'video:share') || zugriff.isOwner || istClubAdmin;
 
+      const bestehende = (await ladeVideoSharesFuerReel(ctx.db, reelId)).find((s) => s.id === shareId);
+
       if (method === 'PATCH') {
         if (!darfVerwalten) {
           return { status: 403, body: { fehler: 'Fehlende Berechtigung (video:share).' } };
@@ -1807,22 +2118,37 @@ export const backendPlugin: SidelineBackendPlugin = {
           targetLabel?: string;
           permissions?: VideoSharePermission[];
           allowedFields?: string[] | null;
+          expiresAt?: string | null;
         };
+        const neuePerms =
+          body.permissions !== undefined ? normalisiereSharePermissions(body.permissions) : null;
+        if (ctx.grants && bestehende && (neuePerms || body.expiresAt !== undefined)) {
+          await ctx.grants
+            .grant({
+              resourceType: 'reel',
+              resourceId: reelId,
+              grantee: bestehende.targetScope,
+              permission: videoPermissionsZuCoreGrant(neuePerms ?? bestehende.permissions),
+              expiresAt: body.expiresAt !== undefined ? body.expiresAt : bestehende.expiresAt ?? null,
+            })
+            .catch(() => undefined);
+        }
         const now = new Date().toISOString();
         await ctx.db.query(
           `UPDATE mod_video_shares
            SET target_label = COALESCE($1, target_label),
                permissions_json = COALESCE($2::jsonb, permissions_json),
                allowed_fields_json = CASE WHEN $3::boolean THEN $4::jsonb ELSE allowed_fields_json END,
-               updated_at = $5
-           WHERE id = $6 AND reel_id = $7`,
+               expires_at = CASE WHEN $5::boolean THEN $6 ELSE expires_at END,
+               updated_at = $7
+           WHERE id = $8 AND reel_id = $9`,
           [
             body.targetLabel !== undefined ? body.targetLabel.trim() : null,
-            body.permissions !== undefined
-              ? JSON.stringify(normalisiereSharePermissions(body.permissions))
-              : null,
+            neuePerms ? JSON.stringify(neuePerms) : null,
             body.allowedFields !== undefined,
             body.allowedFields ? JSON.stringify(body.allowedFields) : null,
+            body.expiresAt !== undefined,
+            body.expiresAt ?? null,
             now,
             shareId,
             reelId,
@@ -1833,13 +2159,21 @@ export const backendPlugin: SidelineBackendPlugin = {
 
       if (method === 'DELETE') {
         if (darfVerwalten) {
+          if (ctx.grants && bestehende) {
+            await ctx.grants
+              .revoke({
+                resourceType: 'reel',
+                resourceId: reelId,
+                grantee: bestehende.targetScope,
+              })
+              .catch(() => undefined);
+          }
           await ctx.db.query(`DELETE FROM mod_video_shares WHERE id = $1 AND reel_id = $2`, [
             shareId,
             reelId,
           ]);
           return { status: 200, body: { ok: true } };
         }
-        // Empfänger dürfen ihre eigene eingehende Freigabe entfernen
         const delRes = await ctx.db.query(
           `DELETE FROM mod_video_shares WHERE id = $1 AND reel_id = $2 AND target_scope = ANY($3::text[])`,
           [shareId, reelId, zielScopes]
@@ -1847,13 +2181,24 @@ export const backendPlugin: SidelineBackendPlugin = {
         if (delRes.rowCount === 0) {
           return { status: 403, body: { fehler: 'Keine Berechtigung zum Entfernen dieser Freigabe.' } };
         }
+        if (ctx.grants && bestehende) {
+          await ctx.grants
+            .revoke({
+              resourceType: 'reel',
+              resourceId: reelId,
+              grantee: bestehende.targetScope,
+            })
+            .catch(() => undefined);
+        }
         return { status: 200, body: { ok: true } };
       }
     }
 
-    // --- 5. Reels Liste (inkl. Vereinsweiter & granularer Freigaben + Zero-Storage-Demo #13) ---
+    // --- 5. Reels Liste (inkl. Space-/Tag-Sichtbarkeit, Hybrid Core-Grants, eventUri-Filter & Zero-Storage-Demo #13) ---
     if (method === 'GET' && pfad === '/reels') {
       const seasonQuery = typeof req.query.season === 'string' ? req.query.season : 'ALL';
+      const eventUriQuery =
+        typeof req.query.eventUri === 'string' ? req.query.eventUri.trim() : '';
       const zielScopes = ermittleAktiveZielScopesFuerKontext(ctx);
 
       const directRows = await ctx.db.query<{
@@ -1870,14 +2215,18 @@ export const backendPlugin: SidelineBackendPlugin = {
         shared_from_team_id: string | null;
         shared_from_team_name: string | null;
         allowed_fields_json: unknown;
+        allowed_tags_json?: unknown;
         created_by: string;
         created_at: string;
         updated_at: string;
         owner_team_id: string | null;
+        owner_space_id?: string | null;
         owner_team_name: string | null;
         owner_scope?: string | null;
         created_by_user_id?: string | null;
         storage_prefix?: string | null;
+        storage_node_id?: string | null;
+        event_uri?: string | null;
         share_scope: ReelShareScope | null;
         club_wide_access_mode: Exclude<ReelAccessMode, 'OWNER'> | null;
         ref_count: number | null;
@@ -1885,15 +2234,18 @@ export const backendPlugin: SidelineBackendPlugin = {
       }>(
         `SELECT a.id, a.reel_id, a.team_id, a.club_id, a.season, a.title, a.category, a.event_date,
                 a.visibility, a.access_mode, a.shared_from_team_id, a.shared_from_team_name,
-                a.allowed_fields_json, a.created_by, a.created_at, a.updated_at,
-                m.owner_team_id, m.owner_team_name, m.owner_scope, m.created_by_user_id, m.storage_prefix,
+                a.allowed_fields_json, a.allowed_tags_json, a.created_by, a.created_at, a.updated_at,
+                m.owner_team_id, m.owner_space_id, m.owner_team_name, m.owner_scope,
+                m.created_by_user_id, m.storage_prefix, m.storage_node_id, m.event_uri,
                 m.share_scope, m.club_wide_access_mode,
                 m.ref_count, m.total_size_bytes
          FROM mod_video_team_reel_access a
          LEFT JOIN mod_video_media_reels m ON m.id = a.reel_id
-         WHERE a.team_id = $1 AND ($2 = 'ALL' OR a.season = $2)
+         WHERE a.team_id = $1
+           AND ($2 = 'ALL' OR a.season = $2)
+           AND ($3 = '' OR m.event_uri = $3)
          ORDER BY a.event_date DESC, a.created_at DESC`,
-        [teamId, seasonQuery]
+        [teamId, seasonQuery, eventUriQuery]
       );
 
       const geseheneReelIds = new Set<string>();
@@ -1903,27 +2255,30 @@ export const backendPlugin: SidelineBackendPlugin = {
         geseheneReelIds.add(row.reel_id);
         const accessMode: ReelAccessMode =
           row.access_mode || (row.shared_from_team_id ? 'READ_ONLY' : 'OWNER');
-        const resolvedClubId = row.club_id || clubId;
+        const resolvedSpaceId = row.owner_space_id || row.team_id || teamId;
         const ownerScope =
           row.owner_scope ||
-          (resolvedClubId
-            ? `club:${resolvedClubId}`
+          (!istUserScope && resolvedSpaceId
+            ? `space:${resolvedSpaceId}`
             : `user:${row.created_by_user_id || row.created_by}`);
         const createdByUserId = row.created_by_user_id || row.created_by;
-        const ownerTeamId = row.owner_team_id || row.shared_from_team_id || row.team_id;
+        const ownerTeamId = row.owner_space_id || row.owner_team_id || row.shared_from_team_id || row.team_id;
         const storagePrefix = row.storage_prefix || '';
+        const shareScope = (row.share_scope as ReelShareScope) || 'SPACE_MEMBERS';
+        const allowedTags = parseJson<string[]>(row.allowed_tags_json, []);
         const rechte = ermittleEffektiveVideoRechte({
           ownerScope,
           createdByUserId,
-          ownerTeamId,
+          ownerSpaceId: ownerTeamId,
           activeScope,
           userUuid: ctx.user.uuid,
           istSysadmin: ctx.user.istSysadmin,
-          clubId: ctx.club?.id ?? null,
-          teamId: ctx.team?.id ?? null,
-          clubRolle: ctx.clubRolle,
-          effektiveTeamRolle: ctx.effektiveTeamRolle,
+          spaceId: ctx.space?.id ?? null,
+          effectiveRole: ctx.effectiveRole,
+          userTags: ctx.userTags,
           isReadOnly: ctx.isReadOnly,
+          shareScope,
+          allowedTags,
           legacyAccessMode: accessMode,
         });
 
@@ -1931,7 +2286,7 @@ export const backendPlugin: SidelineBackendPlugin = {
           accessId: row.id,
           reelId: row.reel_id,
           teamId: row.team_id,
-          clubId: resolvedClubId,
+          clubId: row.club_id || clubId,
           ownerScope,
           createdByUserId,
           storagePrefix,
@@ -1942,13 +2297,16 @@ export const backendPlugin: SidelineBackendPlugin = {
           category: row.category,
           eventDate: row.event_date,
           visibility: normalisiereSichtbarkeit(row.visibility),
-          shareScope: (row.share_scope as ReelShareScope) || 'TEAM_ONLY',
+          shareScope,
           clubWideAccessMode:
             row.club_wide_access_mode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY',
           accessMode,
           sharedFromTeamId: row.shared_from_team_id,
           sharedFromTeamName: row.shared_from_team_name,
           allowedFields: parseJson<string[] | null>(row.allowed_fields_json, null),
+          allowedTags,
+          eventUri: row.event_uri ?? null,
+          storageNodeId: row.storage_node_id || 'default',
           refCount: Number(row.ref_count ?? 1),
           totalSizeBytes: Number(row.total_size_bytes ?? 0),
           createdBy: row.created_by,
@@ -1966,117 +2324,23 @@ export const backendPlugin: SidelineBackendPlugin = {
         });
       }
 
-      // Zusätzlich alle CLUB_WIDE-Reels aus demselben Verein laden
-      if (clubId && !istUserScope) {
-        const clubWideRows = await ctx.db.query<{
-          reel_id: string;
-          owner_team_id: string;
-          owner_team_name: string;
-          owner_scope?: string;
-          created_by_user_id?: string;
-          storage_prefix?: string;
-          club_wide_access_mode: Exclude<ReelAccessMode, 'OWNER'>;
-          ref_count: number;
-          total_size_bytes: number;
-          season: string;
-          title: string;
-          category: VideoKategorie;
-          event_date: string;
-          visibility: SichtbarkeitsStufe;
-          created_by: string;
-          created_at: string;
-          updated_at: string;
-        }>(
-          `SELECT m.id AS reel_id, m.owner_team_id, m.owner_team_name,
-                  m.owner_scope, m.created_by_user_id, m.storage_prefix,
-                  m.club_wide_access_mode, m.ref_count, m.total_size_bytes,
-                  a.season, a.title, a.category, a.event_date, a.visibility,
-                  a.created_by, a.created_at, a.updated_at
-           FROM mod_video_media_reels m
-           JOIN mod_video_team_reel_access a
-             ON a.reel_id = m.id AND (a.access_mode = 'OWNER' OR a.shared_from_team_id IS NULL)
-           WHERE m.owner_club_id = $1
-             AND m.share_scope = 'CLUB_WIDE'
-             AND m.owner_team_id <> $2
-             AND ($3 = 'ALL' OR a.season = $3)
-           ORDER BY a.event_date DESC, a.created_at DESC`,
-          [clubId, teamId, seasonQuery]
-        );
-
-        for (const row of clubWideRows.rows) {
-          if (geseheneReelIds.has(row.reel_id)) continue;
-          geseheneReelIds.add(row.reel_id);
-          const mode: Exclude<ReelAccessMode, 'OWNER'> =
-            row.club_wide_access_mode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY';
-          const ownerScope = row.owner_scope || `club:${clubId}`;
-          const createdByUserId = row.created_by_user_id || row.created_by;
-          const storagePrefix = row.storage_prefix || '';
-          const rechte = ermittleEffektiveVideoRechte({
-            ownerScope,
-            createdByUserId,
-            ownerTeamId: row.owner_team_id,
-            activeScope,
-            userUuid: ctx.user.uuid,
-            istSysadmin: ctx.user.istSysadmin,
-            clubId: ctx.club?.id ?? null,
-            teamId: ctx.team?.id ?? null,
-            clubRolle: ctx.clubRolle,
-            effektiveTeamRolle: ctx.effektiveTeamRolle,
-            isReadOnly: ctx.isReadOnly,
-            legacyAccessMode: mode,
-          });
-          kandidaten.push({
-            accessId: `club-virtual-${row.reel_id}-${teamId}`,
-            reelId: row.reel_id,
-            teamId,
-            clubId,
-            ownerScope,
-            createdByUserId,
-            storagePrefix,
-            ownerTeamId: row.owner_team_id,
-            ownerTeamName: row.owner_team_name || row.owner_team_id,
-            season: row.season,
-            title: row.title,
-            category: row.category,
-            eventDate: row.event_date,
-            visibility: normalisiereSichtbarkeit(row.visibility),
-            shareScope: 'CLUB_WIDE',
-            clubWideAccessMode: mode,
-            accessMode: mode,
-            sharedFromTeamId: row.owner_team_id,
-            sharedFromTeamName: row.owner_team_name || row.owner_team_id,
-            allowedFields: null,
-            refCount: Number(row.ref_count ?? 1),
-            totalSizeBytes: Number(row.total_size_bytes ?? 0),
-            createdBy: row.created_by,
-            createdAt: row.created_at,
-            updatedAt: row.updated_at,
-            istVirtuellerClubZugriff: true,
-            effectivePermissions: rechte.permissions,
-            isOwner: rechte.isOwner,
-            canDelete: rechte.canDelete,
-            playbackBridgeRequired: !kannDirektImScopeSignieren({
-              ownerScope,
-              storagePrefix,
-              currentStoragePrefix: ctx.storage?.prefix,
-            }),
-          });
-        }
-      }
-
-      // Zusätzlich explizite Zero-Copy-Shares aus mod_video_shares für diesen Nutzer/Team/Verein laden
+      // Zusätzlich explizite Zero-Copy-Shares aus mod_video_shares für diesen Nutzer/Space laden
       try {
         const sharedRows = await ctx.db.query<{
           share_id: string;
           reel_id: string;
           permissions_json: unknown;
           allowed_fields_json: unknown;
+          expires_at?: string | null;
           owner_club_id: string;
           owner_team_id: string;
+          owner_space_id?: string | null;
           owner_team_name: string;
           owner_scope?: string;
           created_by_user_id?: string;
           storage_prefix?: string;
+          storage_node_id?: string | null;
+          event_uri?: string | null;
           share_scope: ReelShareScope;
           club_wide_access_mode: Exclude<ReelAccessMode, 'OWNER'>;
           ref_count: number;
@@ -2090,9 +2354,9 @@ export const backendPlugin: SidelineBackendPlugin = {
           created_at: string;
           updated_at: string;
         }>(
-          `SELECT s.id AS share_id, s.reel_id, s.permissions_json, s.allowed_fields_json,
-                  m.owner_club_id, m.owner_team_id, m.owner_team_name,
-                  m.owner_scope, m.created_by_user_id, m.storage_prefix,
+          `SELECT s.id AS share_id, s.reel_id, s.permissions_json, s.allowed_fields_json, s.expires_at,
+                  m.owner_club_id, m.owner_team_id, m.owner_space_id, m.owner_team_name,
+                  m.owner_scope, m.created_by_user_id, m.storage_prefix, m.storage_node_id, m.event_uri,
                   m.share_scope, m.club_wide_access_mode, m.ref_count, m.total_size_bytes,
                   a.season, a.title, a.category, a.event_date, a.visibility,
                   a.created_by, a.created_at, a.updated_at
@@ -2102,32 +2366,37 @@ export const backendPlugin: SidelineBackendPlugin = {
              ON a.reel_id = m.id AND (a.access_mode = 'OWNER' OR a.shared_from_team_id IS NULL)
            WHERE s.target_scope = ANY($1::text[])
              AND ($2 = 'ALL' OR a.season = $2)
+             AND ($3 = '' OR m.event_uri = $3)
            ORDER BY a.event_date DESC, a.created_at DESC`,
-          [zielScopes, seasonQuery]
+          [zielScopes, seasonQuery, eventUriQuery]
         );
 
+        const jetztMs = Date.now();
         for (const row of sharedRows.rows) {
           if (geseheneReelIds.has(row.reel_id)) continue;
+          if (row.expires_at && new Date(row.expires_at).getTime() <= jetztMs) continue;
           geseheneReelIds.add(row.reel_id);
           const sharePerms = normalisiereSharePermissions(
             parseJson(row.permissions_json, ['video:view'])
           );
+          const ownerSpaceId = row.owner_space_id || row.owner_team_id || null;
           const ownerScope =
             row.owner_scope ||
-            (row.owner_club_id ? `club:${row.owner_club_id}` : `user:${row.created_by_user_id || row.created_by}`);
+            (ownerSpaceId
+              ? `space:${ownerSpaceId}`
+              : `user:${row.created_by_user_id || row.created_by}`);
           const createdByUserId = row.created_by_user_id || row.created_by;
           const storagePrefix = row.storage_prefix || '';
           const rechte = ermittleEffektiveVideoRechte({
             ownerScope,
             createdByUserId,
-            ownerTeamId: row.owner_team_id,
+            ownerSpaceId,
             activeScope,
             userUuid: ctx.user.uuid,
             istSysadmin: ctx.user.istSysadmin,
-            clubId: ctx.club?.id ?? null,
-            teamId: ctx.team?.id ?? null,
-            clubRolle: ctx.clubRolle,
-            effektiveTeamRolle: ctx.effektiveTeamRolle,
+            spaceId: ctx.space?.id ?? null,
+            effectiveRole: ctx.effectiveRole,
+            userTags: ctx.userTags,
             isReadOnly: ctx.isReadOnly,
             matchingShares: [{ permissions: sharePerms }],
           });
@@ -2139,7 +2408,7 @@ export const backendPlugin: SidelineBackendPlugin = {
             ownerScope,
             createdByUserId,
             storagePrefix,
-            ownerTeamId: row.owner_team_id || row.owner_scope || '',
+            ownerTeamId: ownerSpaceId || row.owner_scope || '',
             ownerTeamName: row.owner_team_name || ownerScope,
             season: row.season,
             title: row.title,
@@ -2150,9 +2419,11 @@ export const backendPlugin: SidelineBackendPlugin = {
             clubWideAccessMode:
               row.club_wide_access_mode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY',
             accessMode: rechte.canManage ? 'OWN_BREAKDOWN' : 'READ_ONLY',
-            sharedFromTeamId: row.owner_team_id || ownerScope,
+            sharedFromTeamId: ownerSpaceId || ownerScope,
             sharedFromTeamName: row.owner_team_name || ownerScope,
             allowedFields: parseJson<string[] | null>(row.allowed_fields_json, null),
+            eventUri: row.event_uri ?? null,
+            storageNodeId: row.storage_node_id || 'default',
             refCount: Number(row.ref_count ?? 1),
             totalSizeBytes: Number(row.total_size_bytes ?? 0),
             createdBy: row.created_by,
@@ -2173,9 +2444,28 @@ export const backendPlugin: SidelineBackendPlugin = {
         // Fallback bei minimalen Test-DB-Mocks ohne mod_video_shares
       }
 
+      // Zusätzlich reine Core Principal-Grants (ctx.grants) nachladen, falls kein mod_video_shares-Eintrag vorliegt
+      if (ctx.grants) {
+        try {
+          const accessibleGrants = await ctx.grants.listAccessibleForCurrentUser('reel');
+          for (const g of accessibleGrants) {
+            if (geseheneReelIds.has(g.resourceId)) continue;
+            const zugriff = await loeseReelZugriffFuerTeamAuf(ctx, g.resourceId);
+            if (!zugriff) continue;
+            if (seasonQuery !== 'ALL' && zugriff.season !== seasonQuery) continue;
+            if (eventUriQuery && zugriff.eventUri !== eventUriQuery) continue;
+            geseheneReelIds.add(g.resourceId);
+            kandidaten.push(zugriff);
+          }
+        } catch {
+          // Optionaler Grant-Fallback
+        }
+      }
+
       const reels: VideoReelEintrag[] = [];
       for (const k of kandidaten) {
         if (!darfBenutzerReelSehen(ctx, k)) continue;
+        if (eventUriQuery && k.eventUri !== eventUriQuery) continue;
         const playTeamId =
           k.accessMode === 'READ_ONLY' || k.istVirtuellerClubZugriff || !k.isOwner
             ? k.ownerTeamId || teamId
@@ -2195,6 +2485,7 @@ export const backendPlugin: SidelineBackendPlugin = {
         reels.push({
           id: k.reelId,
           accessId: k.accessId,
+          spaceId: k.teamId,
           teamId: k.teamId,
           clubId: k.clubId,
           saison: k.season,
@@ -2207,6 +2498,7 @@ export const backendPlugin: SidelineBackendPlugin = {
           sharedFromTeamId: k.sharedFromTeamId,
           sharedFromTeamName: k.sharedFromTeamName,
           allowedFields: k.allowedFields,
+          allowedTags: k.allowedTags ?? [],
           shareScope: k.shareScope,
           clubWideAccessMode: k.clubWideAccessMode,
           accessMode: k.accessMode,
@@ -2215,10 +2507,13 @@ export const backendPlugin: SidelineBackendPlugin = {
             !ctx.isReadOnly && (hatVideoRecht(k.effectivePermissions, 'video:share') || istClubAdmin),
           canDelete: k.canDelete,
           ownerScope: k.ownerScope,
+          ownerSpaceId: k.ownerTeamId || null,
           ownerTeamId: k.ownerTeamId || null,
           createdByUserId: k.createdByUserId,
           effectivePermissions: k.effectivePermissions,
           playbackBridgeRequired: k.playbackBridgeRequired,
+          eventUri: k.eventUri ?? null,
+          storageNodeId: k.storageNodeId || 'default',
           refCount: k.refCount,
           totalSizeBytes: k.totalSizeBytes,
           createdBy: k.createdBy,
@@ -2229,7 +2524,7 @@ export const backendPlugin: SidelineBackendPlugin = {
 
       const hatEigeneReels = reels.some((r) => !r.sharedFromTeamId);
       const isZeroStorageDemo = storageStatus.mode === 'ZERO_STORAGE_DEMO';
-      if (isZeroStorageDemo && !hatEigeneReels) {
+      if (isZeroStorageDemo && !hatEigeneReels && !eventUriQuery) {
         reels.unshift(erstelleDemoReelUebersicht(teamId, ownerScopeAktuell));
       }
 
@@ -2260,6 +2555,9 @@ export const backendPlugin: SidelineBackendPlugin = {
         season?: string;
         visibility?: SichtbarkeitsStufe;
         shareScope?: ReelShareScope;
+        allowedTags?: string[];
+        eventUri?: string | null;
+        storageNodeId?: string | null;
         clubWideAccessMode?: Exclude<ReelAccessMode, 'OWNER'>;
         newCustomFields?: TaggingFeldKonfig[];
         plays?: Array<{
@@ -2289,18 +2587,21 @@ export const backendPlugin: SidelineBackendPlugin = {
       );
       const season = (body.season ?? saisonDaten.activeSeason) || eventDate.slice(0, 4);
       const shareScope: ReelShareScope =
-        body.shareScope ?? (istUserScope ? 'PRIVATE_ADMIN' : 'TEAM_ONLY');
+        body.shareScope ?? (istUserScope ? 'PRIVATE_ADMIN' : 'SPACE_MEMBERS');
+      const allowedTags = Array.isArray(body.allowedTags)
+        ? body.allowedTags.map((t) => t.trim()).filter(Boolean)
+        : [];
+      const eventUri = typeof body.eventUri === 'string' && body.eventUri.trim()
+        ? body.eventUri.trim()
+        : null;
+      const storageNodeId = (body.storageNodeId ?? '').trim() || 'default';
       const clubWideAccessMode: Exclude<ReelAccessMode, 'OWNER'> =
         body.clubWideAccessMode === 'OWN_BREAKDOWN' ? 'OWN_BREAKDOWN' : 'READ_ONLY';
       let playsInput = body.plays ?? [];
 
       const defaultStoragePrefix =
         ctx.storage?.prefix ??
-        (istUserScope
-          ? `users/${ctx.user.uuid}/video/`
-          : ctx.team
-            ? `clubs/${clubId}/teams/${ctx.team.id}/video/`
-            : `clubs/${clubId}/video/`);
+        (istUserScope ? `users/${ctx.user.uuid}/video/` : `spaces/${teamId}/video/`);
 
       if (body.bundle !== undefined) {
         const validiert = validiereSidelineBundle(body.bundle);
@@ -2351,18 +2652,21 @@ export const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_video_media_reels (
-           id, ref_count, owner_club_id, owner_team_id, owner_team_name,
-           created_by_user_id, owner_scope, storage_prefix,
+           id, ref_count, owner_club_id, owner_team_id, owner_space_id, owner_team_name,
+           created_by_user_id, owner_scope, storage_prefix, storage_node_id, event_uri,
            share_scope, club_wide_access_mode, total_size_bytes, created_by, created_at
-         ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+         ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
         [
           reelId,
           istUserScope ? '' : clubId,
           teamId,
+          istUserScope ? '' : teamId,
           scopeDisplayName,
           ctx.user.uuid,
           ownerScopeAktuell,
           defaultStoragePrefix,
+          storageNodeId,
+          eventUri,
           shareScope,
           clubWideAccessMode,
           totalSizeBytes,
@@ -2374,8 +2678,8 @@ export const backendPlugin: SidelineBackendPlugin = {
       await ctx.db.query(
         `INSERT INTO mod_video_team_reel_access (
            id, team_id, club_id, reel_id, season, title, category, event_date, visibility,
-           access_mode, created_by, created_at, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'OWNER', $10, $11, $11)`,
+           access_mode, allowed_tags_json, created_by, created_at, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'OWNER', $10::jsonb, $11, $12, $12)`,
         [
           accessId,
           teamId,
@@ -2386,6 +2690,7 @@ export const backendPlugin: SidelineBackendPlugin = {
           category,
           eventDate,
           visibility,
+          JSON.stringify(allowedTags),
           ctx.user.uuid,
           now,
         ]
@@ -2453,6 +2758,8 @@ export const backendPlugin: SidelineBackendPlugin = {
         await speichereTeamSchemaFelderUndDict(ctx.db, teamId, aktuellesSchema, now);
       }
 
+      await ctx.metrics?.increment('reel_uploaded').catch(() => undefined);
+
       if (visibility !== 'STAFF_ONLY' && shareScope !== 'PRIVATE_ADMIN') {
         await ctx.notifications?.send({
           eventType: 'video.reel_published',
@@ -2464,6 +2771,362 @@ export const backendPlugin: SidelineBackendPlugin = {
       }
 
       return { status: 201, body: { reelId, accessId } };
+    }
+
+    // --- 5a. Multi-Pool Storage-Ökosystem (SDK v3.0): Locations, Ebene-1 Tiering & Ebene-2 Cross-Scope-Kopie ---
+    const reelLocationsMatch = pfad.match(/^\/reels\/([^/]+)\/storage\/locations$/);
+    if (method === 'GET' && reelLocationsMatch) {
+      const reelId = decodeURIComponent(reelLocationsMatch[1]);
+      if (istDemoReelId(reelId)) {
+        return {
+          status: 200,
+          body: { storageNodeId: 'demo', objectKeys: [], locations: [] },
+        };
+      }
+      const zugriff = await loeseReelZugriffFuerTeamAuf(ctx, reelId);
+      if (!zugriff || !darfBenutzerReelSehen(ctx, zugriff)) {
+        return { status: 404, body: { fehler: 'Video-Reel nicht gefunden.' } };
+      }
+      const objRes = await ctx.db.query<{ s3_key: string }>(
+        `SELECT DISTINCT s3_key FROM mod_video_play_angles WHERE reel_id = $1`,
+        [reelId]
+      );
+      const objectKeys = objRes.rows
+        .map((r) => bereinigeStorageObjektPfad(r.s3_key, ctx.storage?.prefix ?? zugriff.storagePrefix))
+        .filter((p): p is string => Boolean(p));
+
+      let locations: ObjectLocation[] = [];
+      if (ctx.storage?.getObjectLocations && objectKeys.length > 0) {
+        try {
+          locations = await ctx.storage.getObjectLocations({ objectKeys });
+        } catch {
+          locations = [];
+        }
+      }
+      return {
+        status: 200,
+        body: {
+          storageNodeId: zugriff.storageNodeId || locations[0]?.nodeId || 'default',
+          objectKeys,
+          locations,
+        },
+      };
+    }
+
+    const reelMigrateMatch = pfad.match(/^\/reels\/([^/]+)\/storage\/migrate$/);
+    if (method === 'POST' && reelMigrateMatch) {
+      const reelId = decodeURIComponent(reelMigrateMatch[1]);
+      if (istDemoReelId(reelId)) {
+        return { status: 403, body: { fehler: 'Demo-Videos können nicht migriert werden.' } };
+      }
+      const zugriff = await loeseReelZugriffFuerTeamAuf(ctx, reelId);
+      if (!zugriff) {
+        return { status: 404, body: { fehler: 'Video-Reel nicht gefunden.' } };
+      }
+      if (!zugriff.isOwner && !istClubAdmin && !(zugriff.accessMode === 'OWNER' && istStaffOderAdmin)) {
+        return {
+          status: 403,
+          body: { fehler: 'Nur Eigentümer, Staff im Space oder Space-Admins dürfen den Speicher-Pool wechseln.' },
+        };
+      }
+      if (!ctx.storage?.migrateObjects) {
+        return {
+          status: 503,
+          body: { fehler: 'Pool-Migration wird von dieser Core-Version nicht unterstützt.' },
+        };
+      }
+      const body = (req.body ?? {}) as {
+        targetNodeId?: string;
+        deleteSource?: boolean;
+        mode?: 'move' | 'copy';
+      };
+      const targetNodeId = (body.targetNodeId ?? '').trim();
+      if (!targetNodeId) {
+        return { status: 400, body: { fehler: 'Ziel-Pool (targetNodeId) erforderlich.' } };
+      }
+
+      const objRes = await ctx.db.query<{ s3_key: string }>(
+        `SELECT DISTINCT s3_key FROM mod_video_play_angles WHERE reel_id = $1`,
+        [reelId]
+      );
+      const objectKeys = objRes.rows
+        .map((r) => bereinigeStorageObjektPfad(r.s3_key, ctx.storage?.prefix ?? zugriff.storagePrefix))
+        .filter((p): p is string => Boolean(p));
+
+      if (objectKeys.length === 0) {
+        await ctx.db.query(
+          `UPDATE mod_video_media_reels SET storage_node_id = $1 WHERE id = $2`,
+          [targetNodeId, reelId]
+        );
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            result: {
+              migrated: [],
+              failed: [],
+              bytesMigrated: 0,
+            },
+            storageNodeId: targetNodeId,
+          },
+        };
+      }
+
+      try {
+        const result = await ctx.storage.migrateObjects({
+          objectKeys,
+          targetNodeId,
+          deleteSource: body.deleteSource !== undefined ? Boolean(body.deleteSource) : body.mode !== 'copy',
+        });
+        if (result.failed.length === 0) {
+          await ctx.db.query(
+            `UPDATE mod_video_media_reels SET storage_node_id = $1 WHERE id = $2`,
+            [targetNodeId, reelId]
+          );
+          await ctx.metrics?.increment('storage_migrated').catch(() => undefined);
+        }
+        return {
+          status: 200,
+          body: {
+            ok: result.failed.length === 0,
+            result,
+            storageNodeId: result.failed.length === 0 ? targetNodeId : zugriff.storageNodeId || 'default',
+          },
+        };
+      } catch (err) {
+        return mappeStorageFehler(err);
+      }
+    }
+
+    const reelCopyScopeMatch = pfad.match(/^\/reels\/([^/]+)\/storage\/copy-to-scope$/);
+    if (method === 'POST' && reelCopyScopeMatch) {
+      const reelId = decodeURIComponent(reelCopyScopeMatch[1]);
+      if (istDemoReelId(reelId)) {
+        return { status: 403, body: { fehler: 'Demo-Videos können nicht in einen anderen Scope kopiert werden.' } };
+      }
+      const zugriff = await loeseReelZugriffFuerTeamAuf(ctx, reelId);
+      if (!zugriff || !darfBenutzerReelSehen(ctx, zugriff)) {
+        return { status: 404, body: { fehler: 'Video-Reel nicht gefunden.' } };
+      }
+      if (!ctx.storage?.copyObjectsToScope) {
+        return {
+          status: 503,
+          body: { fehler: 'Cross-Scope-Kopie wird von dieser Core-Version nicht unterstützt.' },
+        };
+      }
+
+      const body = (req.body ?? {}) as {
+        targetScope?: {
+          type?: 'user' | 'space';
+          kind?: 'user' | 'space';
+          spaceId?: string;
+          id?: string;
+        };
+        targetNodeId?: string;
+        includeBreakdown?: boolean;
+        targetTitle?: string;
+        title?: string;
+      };
+      const rawScopeType = body.targetScope?.type ?? body.targetScope?.kind;
+      const rawTargetSpaceId = (body.targetScope?.spaceId ?? body.targetScope?.id ?? '').trim();
+      if (
+        !body.targetScope ||
+        (rawScopeType !== 'user' && (rawScopeType !== 'space' || !rawTargetSpaceId))
+      ) {
+        return { status: 400, body: { fehler: 'Gültiger Ziel-Scope (user oder space) erforderlich.' } };
+      }
+
+      const zielIstUser = rawScopeType === 'user';
+      const targetSpaceId = zielIstUser ? '' : rawTargetSpaceId;
+      const targetWorkspaceId = zielIstUser ? `user:${ctx.user.uuid}` : targetSpaceId;
+      const targetOwnerScope = zielIstUser ? `user:${ctx.user.uuid}` : `space:${targetSpaceId}`;
+      const targetScopeNorm: ActiveScope = zielIstUser
+        ? { type: 'user' }
+        : { type: 'space', spaceId: targetSpaceId };
+      const targetSpaceSummary = zielIstUser
+        ? null
+        : ctx.memberSpaces?.find((ms) => ms.spaceId === targetSpaceId) ?? null;
+
+      if (!zielIstUser && targetSpaceSummary) {
+        if (targetSpaceSummary.status !== 'ACTIVE') {
+          return {
+            status: 409,
+            body: { fehler: 'Der Ziel-Space ist archiviert oder gesperrt und nicht beschreibbar.' },
+          };
+        }
+        if (
+          !ctx.user.istSysadmin &&
+          targetSpaceSummary.effectiveRole !== 'SPACE_ADMIN' &&
+          targetSpaceSummary.effectiveRole !== 'STAFF'
+        ) {
+          return {
+            status: 403,
+            body: { fehler: 'Keine Schreibberechtigung im gewählten Ziel-Space.' },
+          };
+        }
+      }
+
+      const quellPlayTeam =
+        zugriff.accessMode === 'READ_ONLY' || zugriff.istVirtuellerClubZugriff || !zugriff.isOwner
+          ? zugriff.ownerTeamId || teamId
+          : teamId;
+
+      const sourcePlays = await ladePlaysFuerReel(ctx.db, reelId, quellPlayTeam, zugriff.allowedFields);
+      const uniqueRelPaths: string[] = [];
+      const rawToRel = new Map<string, string>();
+      for (const p of sourcePlays) {
+        for (const src of Object.values(p.sources)) {
+          if (!src.s3Key) continue;
+          const rel = bereinigeStorageObjektPfad(src.s3Key, ctx.storage.prefix || zugriff.storagePrefix);
+          if (rel) {
+            rawToRel.set(src.s3Key, rel);
+            if (!uniqueRelPaths.includes(rel)) uniqueRelPaths.push(rel);
+          }
+        }
+      }
+
+      const neuerReelId = `reel-${crypto.randomUUID()}`;
+      const neuerAccessId = `acc-${crypto.randomUUID()}`;
+      const targetEntityUri = `sideline://video/reel/${neuerReelId}`;
+
+      try {
+        const copyRes =
+          uniqueRelPaths.length > 0
+            ? await ctx.storage.copyObjectsToScope({
+                targetScope: targetScopeNorm,
+                ...(body.targetNodeId ? { targetNodeId: body.targetNodeId } : {}),
+                items: uniqueRelPaths.map((relPath) => ({
+                  sourceKey: relPath,
+                  targetKey: `reels/${neuerReelId}/${relPath.split('/').pop() || 'clip.mp4'}`,
+                  entityUri: targetEntityUri,
+                })),
+              })
+            : { copied: [], failed: [], bytesCopied: 0 };
+
+        if (copyRes.failed.length > 0 && copyRes.copied.length === 0) {
+          return {
+            status: 502,
+            body: {
+              fehler: `Kopieren der Videodateien fehlgeschlagen: ${copyRes.failed[0]?.error ?? 'Unbekannter Fehler'}`,
+              failed: copyRes.failed,
+            },
+          };
+        }
+
+        const relToTargetKey = new Map<string, string>(
+          copyRes.copied.map((c) => [c.sourceKey, c.targetKey])
+        );
+        const targetPrefix = zielIstUser
+          ? `users/${ctx.user.uuid}/video/`
+          : `spaces/${targetSpaceId}/video/`;
+        const now = new Date().toISOString();
+        const neuerTitel =
+          (body.targetTitle ?? body.title ?? '').trim() || `${zugriff.title} (Kopie)`;
+        const zielNodeId =
+          copyRes.copied[0]?.targetNodeId || body.targetNodeId || 'default';
+        const includeBreakdown = body.includeBreakdown !== false;
+
+        await ctx.db.query(
+          `INSERT INTO mod_video_media_reels (
+             id, ref_count, owner_club_id, owner_team_id, owner_space_id, owner_team_name,
+             created_by_user_id, owner_scope, storage_prefix, storage_node_id, event_uri,
+             share_scope, club_wide_access_mode, total_size_bytes, created_by, created_at
+           ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, 'READ_ONLY', $11, $12, $13)`,
+          [
+            neuerReelId,
+            '',
+            targetWorkspaceId,
+            zielIstUser ? '' : targetSpaceId,
+            zielIstUser
+              ? ctx.user.vollerName || 'Mein Bereich'
+              : targetSpaceSummary?.name || targetSpaceId,
+            ctx.user.uuid,
+            targetOwnerScope,
+            targetPrefix,
+            zielNodeId,
+            zielIstUser ? 'PRIVATE_ADMIN' : 'SPACE_MEMBERS',
+            copyRes.bytesCopied || zugriff.totalSizeBytes,
+            ctx.user.uuid,
+            now,
+          ]
+        );
+
+        await ctx.db.query(
+          `INSERT INTO mod_video_team_reel_access (
+             id, team_id, club_id, reel_id, season, title, category, event_date, visibility,
+             access_mode, allowed_tags_json, created_by, created_at, updated_at
+           ) VALUES ($1, $2, '', $3, $4, $5, $6, $7, $8, 'OWNER', '[]'::jsonb, $9, $10, $10)`,
+          [
+            neuerAccessId,
+            targetWorkspaceId,
+            neuerReelId,
+            zugriff.season,
+            neuerTitel,
+            zugriff.category,
+            zugriff.eventDate,
+            zielIstUser ? 'PRIVATE' : 'STAFF_ONLY',
+            ctx.user.uuid,
+            now,
+          ]
+        );
+
+        for (let idx = 0; idx < sourcePlays.length; idx += 1) {
+          const p = sourcePlays[idx];
+          const neuerPlayId = `play-${crypto.randomUUID()}`;
+          await ctx.db.query(
+            `INSERT INTO mod_video_plays (id, reel_id, team_id, play_number, sort_order, breakdown_json, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $7)`,
+            [
+              neuerPlayId,
+              neuerReelId,
+              targetWorkspaceId,
+              p.playNumber,
+              idx + 1,
+              JSON.stringify(includeBreakdown ? p.breakdown : {}),
+              now,
+            ]
+          );
+          for (const [angleCode, src] of Object.entries(p.sources)) {
+            const rel = rawToRel.get(src.s3Key);
+            const targetKey = (rel && relToTargetKey.get(rel)) || src.s3Key;
+            await ctx.db.query(
+              `INSERT INTO mod_video_play_angles (
+                 id, play_id, reel_id, angle_code, source_mode, s3_key, file_name, file_size_bytes, start_ms, end_ms, offset_ms
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+              [
+                `ang-${crypto.randomUUID()}`,
+                neuerPlayId,
+                neuerReelId,
+                angleCode,
+                src.sourceMode,
+                targetKey,
+                src.fileName,
+                Number(src.fileSizeBytes ?? 0),
+                Number(src.startMs ?? 0),
+                Number(src.endMs ?? 0),
+                src.offsetMs === undefined ? null : src.offsetMs,
+              ]
+            );
+          }
+        }
+
+        await ctx.metrics?.increment('storage_migrated').catch(() => undefined);
+
+        return {
+          status: 201,
+          body: {
+            ok: true,
+            newReelId: neuerReelId,
+            reelId: neuerReelId,
+            accessId: neuerAccessId,
+            targetScope: targetScopeNorm,
+            storageNodeId: zielNodeId,
+            copyResult: copyRes,
+          },
+        };
+      } catch (err) {
+        return mappeStorageFehler(err);
+      }
     }
 
     // --- 5b. Reel-Sharing-Verwaltung (Owner-Team Staff/Admin oder Club-Admin, #10) ---
@@ -2597,12 +3260,12 @@ export const backendPlugin: SidelineBackendPlugin = {
       }
 
       if (method === 'GET') {
-        // Falls vereinsweit mit OWN_BREAKDOWN und das Team noch keinen eigenen Zugriffseintrag hat -> lazy Zero-Copy materialisieren
+        // Falls vereins-/spaceweit mit OWN_BREAKDOWN und der Space noch keinen eigenen Zugriffseintrag hat -> lazy Zero-Copy materialisieren
         if (
           zugriff.istVirtuellerClubZugriff &&
           zugriff.accessMode === 'OWN_BREAKDOWN' &&
           !ctx.isReadOnly &&
-          ctx.team
+          ctx.space
         ) {
           const now = new Date().toISOString();
           const newAccId = `acc-${crypto.randomUUID()}`;
@@ -2717,7 +3380,9 @@ export const backendPlugin: SidelineBackendPlugin = {
           ),
         ]);
 
-        const effektiveRolleFuerFilter = istLesendeFreigabe ? 'MEMBER' : ctx.effektiveTeamRolle;
+        const effektiveRolleFuerFilter: SpaceRolle | null = istLesendeFreigabe
+          ? 'MEMBER'
+          : ctx.effectiveRole;
 
         const notes: CoachNotiz[] = notesRes.rows
           .filter((n) => {
@@ -2733,7 +3398,7 @@ export const backendPlugin: SidelineBackendPlugin = {
               istAnmerkungFuerBenutzerSichtbar(
                 normVis,
                 effektiveRolleFuerFilter,
-                ctx.userGroups,
+                ctx.userTags,
                 sharingEnabled,
                 n.author_uuid,
                 ctx.user.uuid
@@ -2776,7 +3441,7 @@ export const backendPlugin: SidelineBackendPlugin = {
           const sichtbareElemente = filtereTelestrationElementeFuerBenutzer(
             alleElemente,
             effektiveRolleFuerFilter,
-            ctx.userGroups,
+            ctx.userTags,
             sharingEnabled,
             ctx.user.uuid
           );
@@ -2821,12 +3486,15 @@ export const backendPlugin: SidelineBackendPlugin = {
           allowedFields: parseJson<string[] | null>(s.allowed_fields_json, null),
         }));
 
+        await ctx.metrics?.increment('reel_viewed').catch(() => undefined);
+
         return {
           status: 200,
           body: {
             reel: {
               id: zugriff.reelId,
               accessId: zugriff.accessId,
+              spaceId: zugriff.teamId,
               teamId: zugriff.teamId,
               clubId: zugriff.clubId,
               saison: zugriff.season,
@@ -2839,6 +3507,7 @@ export const backendPlugin: SidelineBackendPlugin = {
               sharedFromTeamId: zugriff.sharedFromTeamId,
               sharedFromTeamName: zugriff.sharedFromTeamName,
               allowedFields: zugriff.allowedFields,
+              allowedTags: zugriff.allowedTags ?? [],
               shareScope: zugriff.shareScope,
               clubWideAccessMode: zugriff.clubWideAccessMode,
               accessMode: zugriff.accessMode,
@@ -2848,11 +3517,14 @@ export const backendPlugin: SidelineBackendPlugin = {
                 (hatVideoRecht(zugriff.effectivePermissions, 'video:share') || istClubAdmin),
               canDelete: zugriff.canDelete,
               ownerScope: zugriff.ownerScope,
+              ownerSpaceId: zugriff.ownerTeamId || null,
               ownerTeamId: zugriff.ownerTeamId || null,
               createdByUserId: zugriff.createdByUserId,
               effectivePermissions: zugriff.effectivePermissions,
               shares: videoShares,
               playbackBridgeRequired: zugriff.playbackBridgeRequired,
+              eventUri: zugriff.eventUri ?? null,
+              storageNodeId: zugriff.storageNodeId || 'default',
               refCount: zugriff.refCount,
               totalSizeBytes: zugriff.totalSizeBytes,
               sharedTeams,
@@ -2880,6 +3552,8 @@ export const backendPlugin: SidelineBackendPlugin = {
           eventDate?: string;
           season?: string;
           visibility?: SichtbarkeitsStufe;
+          eventUri?: string | null;
+          allowedTags?: string[];
         };
         const bereinigterTitel = body.title !== undefined ? body.title.trim() : null;
         if (bereinigterTitel !== null && !bereinigterTitel) {
@@ -2893,19 +3567,34 @@ export const backendPlugin: SidelineBackendPlugin = {
                event_date = COALESCE($3, event_date),
                season = COALESCE($4, season),
                visibility = COALESCE($5, visibility),
-               updated_at = $6
-           WHERE id = $7 AND team_id = $8`,
+               allowed_tags_json = CASE WHEN $6::boolean THEN $7::jsonb ELSE allowed_tags_json END,
+               updated_at = $8
+           WHERE id = $9 AND team_id = $10`,
           [
             bereinigterTitel,
             body.category ?? null,
             body.eventDate ?? null,
             body.season ?? null,
             body.visibility ? normalisiereSichtbarkeit(body.visibility) : null,
+            body.allowedTags !== undefined,
+            JSON.stringify(
+              Array.isArray(body.allowedTags)
+                ? body.allowedTags.map((t) => t.trim()).filter(Boolean)
+                : []
+            ),
             now,
             zugriff.accessId,
             teamId,
           ]
         );
+        if (body.eventUri !== undefined) {
+          const cleanUri =
+            typeof body.eventUri === 'string' && body.eventUri.trim() ? body.eventUri.trim() : null;
+          await ctx.db.query(`UPDATE mod_video_media_reels SET event_uri = $1 WHERE id = $2`, [
+            cleanUri,
+            reelId,
+          ]);
+        }
         return { status: 200, body: { ok: true, updatedAt: now } };
       }
 
@@ -3641,7 +4330,7 @@ export const backendPlugin: SidelineBackendPlugin = {
           src.event_date,
           accessMode,
           teamId,
-          ctx.team?.name ?? scopeDisplayName,
+          ctx.space?.name ?? scopeDisplayName,
           body.allowedFields ? JSON.stringify(body.allowedFields) : null,
           ctx.user.uuid,
           now,
@@ -3838,14 +4527,22 @@ export const backendPlugin: SidelineBackendPlugin = {
     const includeMetadata = link.include_metadata !== false;
     const allowedFields = includeMetadata ? parseJson<string[]>(link.allowed_fields_json, []) : [];
 
-    // Offizielle SDK v2.0 Signierung für Public-Share-Downloads
+    // Offizielle SDK v3.0 Signierung für Public-Share-Downloads (Space & User-Scope)
     let publicStorage: Pick<PluginStorageScope, 'prefix' | 'getSignedDownloadUrl'> | undefined;
-    if (publicCtx?.getSignedDownloadUrlForTeam) {
-      const signer = publicCtx.getSignedDownloadUrlForTeam;
+    if (link.team_id.startsWith('user:') && publicCtx?.getSignedDownloadUrlForUser) {
+      const userUuid = link.team_id.slice('user:'.length);
+      const signer = publicCtx.getSignedDownloadUrlForUser;
       publicStorage = {
         prefix: '',
         getSignedDownloadUrl: ({ objectPath, expiresInSeconds }) =>
-          signer({ teamId: link.team_id, objectPath, expiresInSeconds }),
+          signer({ userUuid, objectPath, expiresInSeconds }),
+      };
+    } else if (publicCtx?.getSignedDownloadUrlForSpace) {
+      const signer = publicCtx.getSignedDownloadUrlForSpace;
+      publicStorage = {
+        prefix: '',
+        getSignedDownloadUrl: ({ objectPath, expiresInSeconds }) =>
+          signer({ spaceId: link.team_id, objectPath, expiresInSeconds }),
       };
     }
 
@@ -3880,6 +4577,104 @@ export const backendPlugin: SidelineBackendPlugin = {
         expiresAt: link.expires_at,
       } satisfies PublicShareAnsichtDaten,
     };
+  },
+
+  async searchEntities(query, ctx): Promise<PluginSearchResultItem[]> {
+    const suchbegriff = (query ?? '').trim();
+    if (!suchbegriff) return [];
+
+    const scopeIds = new Set<string>([`user:${ctx.user.uuid}`]);
+    if (ctx.space?.id) scopeIds.add(ctx.space.id);
+    for (const ms of ctx.memberSpaces ?? []) {
+      scopeIds.add(ms.spaceId);
+    }
+
+    const pattern = `%${suchbegriff}%`;
+    const ergebnisse: PluginSearchResultItem[] = [];
+    const gesehen = new Set<string>();
+
+    try {
+      const res = await ctx.db.query<{
+        reel_id: string;
+        team_id: string;
+        title: string;
+        category: VideoKategorie;
+        event_date: string;
+        season: string;
+        updated_at: string;
+      }>(
+        `SELECT DISTINCT ON (a.reel_id)
+                a.reel_id, a.team_id, a.title, a.category, a.event_date, a.season, a.updated_at
+         FROM mod_video_team_reel_access a
+         WHERE a.team_id = ANY($1::text[])
+           AND (a.title ILIKE $2 OR a.category ILIKE $2 OR a.season ILIKE $2)
+         ORDER BY a.reel_id, a.updated_at DESC
+         LIMIT 20`,
+        [Array.from(scopeIds), pattern]
+      );
+
+      for (const row of res.rows) {
+        if (ergebnisse.length >= 10 || gesehen.has(row.reel_id)) continue;
+        gesehen.add(row.reel_id);
+        ergebnisse.push({
+          id: row.reel_id,
+          entityType: 'reel',
+          uri: `sideline://video/reel/${row.reel_id}`,
+          title: row.title,
+          subtitle: `${row.category} · ${row.event_date} · Saison ${row.season}`,
+          spaceId: row.team_id?.startsWith('user:') ? null : row.team_id || null,
+          badge: row.category,
+        });
+      }
+    } catch {
+      // Ignorieren bei minimalen DB-Mocks
+    }
+
+    if (ergebnisse.length < 10 && ctx.grants) {
+      try {
+        const grants = await ctx.grants.listAccessibleForCurrentUser('reel');
+        const lower = suchbegriff.toLowerCase();
+        for (const g of grants) {
+          if (ergebnisse.length >= 10 || gesehen.has(g.resourceId)) continue;
+          const accRes = await ctx.db.query<{
+            team_id: string;
+            title: string;
+            category: VideoKategorie;
+            event_date: string;
+            season: string;
+          }>(
+            `SELECT team_id, title, category, event_date, season
+             FROM mod_video_team_reel_access
+             WHERE reel_id = $1
+             ORDER BY updated_at DESC LIMIT 1`,
+            [g.resourceId]
+          );
+          const row = accRes.rows[0];
+          if (!row) continue;
+          if (
+            !row.title.toLowerCase().includes(lower) &&
+            !row.category.toLowerCase().includes(lower) &&
+            !row.season.toLowerCase().includes(lower)
+          ) {
+            continue;
+          }
+          gesehen.add(g.resourceId);
+          ergebnisse.push({
+            id: g.resourceId,
+            entityType: 'reel',
+            uri: `sideline://video/reel/${g.resourceId}`,
+            title: row.title,
+            subtitle: `${row.category} · ${row.event_date} · Geteilt`,
+            spaceId: row.team_id?.startsWith('user:') ? null : row.team_id || null,
+            badge: 'Geteilt',
+          });
+        }
+      } catch {
+        // Optionaler Grant-Such-Fallback
+      }
+    }
+
+    return ergebnisse.slice(0, 10);
   },
 };
 
