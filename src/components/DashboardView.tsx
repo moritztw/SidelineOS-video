@@ -18,7 +18,7 @@ import {
   User,
 } from 'lucide-react';
 import { useVideoAnalysis } from '../context/VideoAnalysisContext';
-import { erstelleVideoTranslator } from '../i18n/woerterbuch';
+import { erstelleVideoTranslator, type VideoTextKey } from '../i18n/woerterbuch';
 import {
   bereinigeAnmerkungsKonfig,
   ermittleZielgruppenOptionen,
@@ -33,7 +33,7 @@ import { ReelEditModal } from './ReelEditModal';
 import { StorageActionsModal } from './StorageActionsModal';
 import { TeamShareModal } from './TeamShareModal';
 
-const KATEGORIEN: Array<{ id: 'ALL' | VideoKategorie; labelKey: string }> = [
+const KATEGORIEN: Array<{ id: 'ALL' | VideoKategorie; labelKey: VideoTextKey }> = [
   { id: 'ALL', labelKey: 'allCategories' },
   { id: 'GAME', labelKey: 'catGame' },
   { id: 'PRACTICE', labelKey: 'catPractice' },

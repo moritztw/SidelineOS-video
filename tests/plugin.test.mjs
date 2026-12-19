@@ -69,7 +69,7 @@ const GUELTIGE_ICONS = new Set([
   'calendar',
 ]);
 
-test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core SDK v3.0 (id: video, tactics, entitySlots)', async () => {
+test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core SDK v3.0 (id: video, tactics, entities)', async () => {
   const raw = await fs.readFile(path.join(ROOT_DIR, 'plugin.json'), 'utf8');
   const manifest = JSON.parse(raw);
 
@@ -88,7 +88,7 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core SDK v3.0 
   assert.ok(manifest.permissions.includes('storage:space-rw'));
   assert.ok(manifest.permissions.includes('grants:manage'));
   assert.ok(manifest.permissions.includes('metrics:emit'));
-  assert.ok(manifest.permissions.includes('ui:entity-slot'));
+  assert.equal(manifest.permissions.includes('ui:entity-slot'), false);
   assert.ok(manifest.permissions.includes('ui:entity-embed'));
   assert.ok(manifest.permissions.includes('entities:data-export'));
   for (const perm of manifest.permissions) {
@@ -114,16 +114,7 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core SDK v3.0 
   assert.deepEqual(manifest.navigation.scopes, ['user', 'space']);
   assert.ok(Array.isArray(manifest.navigation.sidebarGroups) && manifest.navigation.sidebarGroups.length >= 3);
   assert.ok(Array.isArray(manifest.navigation.settingsPanels) && manifest.navigation.settingsPanels.length === 3);
-  assert.ok(
-    Array.isArray(manifest.entitySlots) &&
-      manifest.entitySlots.some(
-        (s) =>
-          s.id === 'event-videos' &&
-          s.targetEntityType === 'event' &&
-          s.placement === 'tab' &&
-          s.region === 'tab'
-      )
-  );
+  assert.equal(manifest.entitySlots, undefined);
   assert.ok(
     Array.isArray(manifest.entityRoutes) &&
       manifest.entityRoutes.some(
@@ -154,7 +145,7 @@ test('dist/client.js, dist/client.css, dist/server.mjs und dist/assets/demo-samp
   assert.match(clientCode, /from\s+["']react\/jsx-runtime["']/);
   assert.doesNotMatch(clientCode, /dangerouslySetInnerHTML/);
   assert.match(clientCode, /export\s*\{[\s\S]*default[\s\S]*\}/);
-  assert.match(clientCode, /EntitySlot/);
+  assert.doesNotMatch(clientCode, /\bEntitySlot\b/);
   assert.match(clientCode, /EntityEmbed/);
   assert.equal(typeof (serverMod.backendPlugin ?? serverMod.default).listPickableEntities, 'function');
   assert.equal(typeof (serverMod.backendPlugin ?? serverMod.default).resolveEntities, 'function');
@@ -1305,3 +1296,44 @@ test('SDK v3.0 Entity-System: listPickableEntities, resolveEntities (Preset/Clip
   assert.equal(clipRes.body.play.id, 'play-pub-1');
   assert.match(clipRes.body.play.sources.SIDELINE.streamUrl, /^https:\/\/signed\.example\//);
 });
+
+test('i18n-Vollständigkeit: Alle verwendeten t()-Schlüssel existieren in DE & EN', async () => {
+  const dictSrc = await fs.readFile(path.join(ROOT_DIR, 'src', 'i18n', 'woerterbuch.ts'), 'utf8');
+  const deMatch = dictSrc.match(/const DE_TEXTE = \{([\s\S]*?)\} as const;/);
+  const enMatch = dictSrc.match(/const EN_TEXTE: SprachPaket = \{([\s\S]*?)\};/);
+  assert.ok(deMatch && enMatch, 'DE_TEXTE und EN_TEXTE müssen im Wörterbuch definiert sein');
+
+  const extrahiereKeys = (block) =>
+    new Set([...block.matchAll(/^\s+([a-zA-Z0-9_]+):/gm)].map((m) => m[1]));
+  const deKeys = extrahiereKeys(deMatch[1]);
+  const enKeys = extrahiereKeys(enMatch[1]);
+
+  assert.deepEqual([...deKeys].sort(), [...enKeys].sort(), 'DE und EN müssen exakt dieselben Schlüssel besitzen');
+
+  const sammleTsDateien = async (dir) => {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    const ergebnisse = [];
+    for (const entry of entries) {
+      const voll = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        ergebnisse.push(...(await sammleTsDateien(voll)));
+      } else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+        ergebnisse.push(voll);
+      }
+    }
+    return ergebnisse;
+  };
+
+  const fehlende = [];
+  for (const datei of await sammleTsDateien(path.join(ROOT_DIR, 'src'))) {
+    const inhalt = await fs.readFile(datei, 'utf8');
+    for (const match of inhalt.matchAll(/\bt\(\s*['"]([a-zA-Z0-9_]+)['"]/g)) {
+      const key = match[1];
+      if (!deKeys.has(key) || !enKeys.has(key)) {
+        fehlende.push(`${path.relative(ROOT_DIR, datei)}:${key}`);
+      }
+    }
+  }
+  assert.deepEqual(fehlende, [], `Fehlende i18n-Schlüssel gefunden: ${fehlende.join(', ')}`);
+});
+

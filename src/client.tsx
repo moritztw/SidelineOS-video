@@ -9,7 +9,6 @@ import { Archive, Eye, Lock } from 'lucide-react';
 import manifest from '../plugin.json';
 import { ClubVideoManagementView } from './components/ClubVideoManagementView';
 import { DashboardView } from './components/DashboardView';
-import { EventVideoSlot } from './components/EventVideoSlot';
 import { FilmRoomView } from './components/FilmRoomView';
 import { PublicShareView } from './components/PublicShareView';
 import { SmartPlaylistView } from './components/SmartPlaylistView';
@@ -131,7 +130,6 @@ const plugin = definierePlugin({
   HauptAnsicht,
   OeffentlicheAnsicht,
   SettingsPanel: VideoSettingsPanel,
-  EntitySlot: EventVideoSlot,
   EntityEmbed: VideoEntityEmbed,
 });
 

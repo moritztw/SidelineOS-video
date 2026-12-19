@@ -16,7 +16,6 @@ import type {
   SichtbarkeitsStufe,
   VideoKategorie,
 } from '../types/video';
-import { PENDING_EVENT_URI_STORAGE_KEY } from './EventVideoSlot';
 import { HudlCsvImportDialog } from './HudlCsvImportDialog';
 
 type ImportModus = 'CLIP_FILE' | 'TIME_SLICE' | 'BUNDLE';
@@ -117,7 +116,7 @@ export function UploadPanel({
     }
   }, [storagePools, targetNodeId]);
 
-  // Event-URI Vorbelegung aus Kalender-Slot oder Query-Parameter übernehmen
+  // Event-URI Vorbelegung aus Query-Parameter übernehmen
   useEffect(() => {
     if (pendingEventUri) {
       setEventUri(pendingEventUri);
@@ -129,16 +128,6 @@ export function UploadPanel({
       const fromUrl = params.get('eventUri')?.trim();
       if (fromUrl) {
         setEventUri(fromUrl);
-        return;
-      }
-      try {
-        const fromSession = window.sessionStorage.getItem(PENDING_EVENT_URI_STORAGE_KEY);
-        if (fromSession) {
-          setEventUri(fromSession);
-          window.sessionStorage.removeItem(PENDING_EVENT_URI_STORAGE_KEY);
-        }
-      } catch {
-        // Ignorieren
       }
     }
   }, [pendingEventUri, setPendingEventUri]);

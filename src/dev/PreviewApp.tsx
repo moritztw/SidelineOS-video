@@ -283,7 +283,7 @@ export function PreviewApp() {
   const [rolle, setRolle] = useState<SpaceRolle>('SPACE_ADMIN');
   const [tagPreset, setTagPreset] = useState<'ALL' | 'Angriff' | 'Abwehr' | 'Torhüter' | 'NONE'>('Angriff');
   const [aktiveRoute, setAktiveRoute] = useState<string>('library');
-  const [ansicht, setAnsicht] = useState<'plugin' | 'settings' | 'event-slot' | 'entity-embed' | 'share'>('plugin');
+  const [ansicht, setAnsicht] = useState<'plugin' | 'settings' | 'entity-embed' | 'share'>('plugin');
   const [stageSyncState, setStageSyncState] = useState<Record<string, unknown>>({});
   const [settingsZiel, setSettingsZiel] = useState<SettingsPanelZiel>('space');
   const [shareToken, setShareToken] = useState<string | null>(null);
@@ -1175,7 +1175,6 @@ export function PreviewApp() {
   const sidebarGroups = plugin.manifest.navigation?.sidebarGroups ?? [];
   const HauptAnsicht = plugin.HauptAnsicht;
   const SettingsPanel = plugin.SettingsPanel;
-  const EntitySlotComp = plugin.EntitySlot;
   const EntityEmbedComp = plugin.EntityEmbed;
   const OeffentlicheAnsicht = plugin.OeffentlicheAnsicht;
 
@@ -1306,7 +1305,7 @@ export function PreviewApp() {
 
           <div className="space-y-1 border-t border-sl-border pt-4">
             <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-sl-muted">
-              Embeds &amp; Slots
+              Entity-Embeds
             </div>
             <button
               type="button"
@@ -1318,17 +1317,6 @@ export function PreviewApp() {
               }`}
             >
               Entity-Embeds (4 Modi)
-            </button>
-            <button
-              type="button"
-              onClick={() => setAnsicht('event-slot')}
-              className={`w-full rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
-                ansicht === 'event-slot'
-                  ? 'bg-sl-accent/15 text-sl-accent'
-                  : 'text-sl-primary hover:bg-sl-elevated hover:text-sl-heading'
-              }`}
-            >
-              Termin-Slot „Videos“
             </button>
           </div>
 
@@ -1534,24 +1522,6 @@ export function PreviewApp() {
                   />
                 </div>
               </div>
-            </div>
-          ) : ansicht === 'event-slot' && EntitySlotComp ? (
-            <div className="mx-auto max-w-4xl space-y-4">
-              <div className="rounded-xl border border-sl-border bg-sl-surface p-4">
-                <div className="text-xs font-semibold text-sl-accent">
-                  Simulierter Kalender-Termin ({DEMO_EVENT_URI})
-                </div>
-                <h1 className="mt-1 text-lg font-bold text-sl-heading">
-                  Heimspiel vs. Berlin Rebels
-                </h1>
-              </div>
-              <EntitySlotComp
-                slotId="event-videos"
-                entityType="event"
-                entityUri={DEMO_EVENT_URI}
-                entityMeta={{ title: 'Heimspiel vs. Berlin Rebels', date: '2026-11-14' }}
-                ctx={laufzeitCtx}
-              />
             </div>
           ) : ansicht === 'settings' && SettingsPanel ? (
             <SettingsPanel {...settingsProps} />

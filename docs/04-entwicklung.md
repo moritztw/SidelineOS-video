@@ -79,7 +79,7 @@ Migration `005_sdk_v3_unified_spaces_and_slots.sql` erweitert bestehende Tabelle
 
 ## 5. SDK-v3.0-Hooks & Erweiterungspunkte
 
-- **Entity-Slot (`EventVideoSlot`):** Exportiert als `EntitySlot` in `src/client.tsx`, registriert in `plugin.json` unter `entitySlots` (`id: "event-videos"`, `targetEntityType: "event"`, `placement: "tab"`, `order: 30`).
+- **Entity-Embed-System (`VideoEntityEmbed`):** Exportiert als `EntityEmbed` in `src/client.tsx`, registriert in `plugin.json` unter `entities` (`reel`, `clip`, Preset `latest-edited-video`) inkl. `listPickableEntities`, `resolveEntities` und `exportEntityData` (`sideline.play-dataset.v1`) in `src/server.ts`.
 - **Globale Suche (`searchEntities`):** Exportiert in `src/server.ts`, liefert bis zu 10 Treffer im Format `sideline://video/reel/<id>`.
 - **Hybrid-Grants (`ctx.grants`):** Synchronisiert direkte Freigaben automatisch mit `ctx.grants.grant` / `ctx.grants.revoke` und liest geteilte Reels über `ctx.grants.listAccessibleForCurrentUser`.
 - **Metriken (`ctx.metrics.increment`):** Meldet `reel_uploaded`, `reel_viewed`, `share_created` und `storage_migrated`.

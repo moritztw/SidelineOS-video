@@ -14,7 +14,7 @@ Multi-Angle-Film-Room, Telestration mit individueller Linienstärke, sportartagn
 
 - **Trainer & Spieler:** Framegenaue Multi-Angle-Analyse, freie Zeichenfarben mit anpassbarer Linienstärke, private oder tag-gefilterte Notizen und Smart Playlists.
 - **Space- & Vereins-Admins:** Zweistufiges Freigabesystem mit Core-Grants und Ablaufdaten, Zero-Copy-Mediathek, Speicher-Pool-Tiering und Datenrettung per Cross-Scope-Kopie.
-- **System-Admins / Entwickler:** Strikte SDK-v3.0-Compliance (`plugin_video`), isolierte SQL-Migrationen, `EntitySlot`-Integration, `searchEntities` und automatisierte Docs-as-Code-Synchronisation.
+- **System-Admins / Entwickler:** Strikte SDK-v3.0-Compliance (`plugin_video`), isolierte SQL-Migrationen, `EntityEmbed`-Integration (`reel`, `clip`, Preset `latest-edited-video`), `entities:data-export` und automatisierte Docs-as-Code-Synchronisation.
 
 ## Abhängigkeiten & Schnittstellen
 
@@ -22,18 +22,17 @@ Multi-Angle-Film-Room, Telestration mit individueller Linienstärke, sportartagn
 
 | Abhängigkeit | Version / Typ | Pflicht | Beschreibung |
 |---|---|---|---|
-| `SidelineOS-core` | `>= 0.3.0` | Ja | Basis-Laufzeit, Unified Space Model, Grants & Multi-Pool-Storage |
+| `SidelineOS-core` | `>= 0.3.0` | Ja | Basis-Laufzeit, Unified Space Model, Entity-System, Grants & Multi-Pool-Storage |
 | `@sidelineos/plugin-sdk` | `^3.0.0` | Ja | SDK-v3.0-Vertrag (Client & Server) |
-| `SidelineOS-calendar` | `>= 1.0.0` | Nein | Optionales Zusammenspiel über `ui:entity-slot` (`event-videos`) |
 
 ### Bereitgestellte Endpunkte & Erweiterungspunkte (Ausgehend)
 
 | Typ | Pfad / Slot / URI | Beschreibung |
 |---|---|---|
-| API (`space` / `user`) | `/api/v3/plugins/video/*` | Reels, Plays, Telestration, Notizen, Shares, Multi-Pool-Storage |
+| API (`space` / `user`) | `/api/v3/plugins/video/*` | Reels, Clips, Plays, Telestration, Notizen, Shares, Multi-Pool-Storage |
 | Public API | `/api/v3/public/plugins/video/share/:token` | Zeitlich befristete öffentliche Share-Ansicht inkl. signierter Downloads |
-| Entity-URI | `sideline://video/reel/<id>` | Deep-Link-Ziel für Suche, Grants und Kalender-Verknüpfung |
-| Widget & Slot | `ui:home-widget` / `ui:entity-slot` (`event-videos`) | Startseiten-Kachel und Reiter „Videos“ im Kalender-Termin |
+| Entity-URIs | `sideline://video/reel/<id>`, `sideline://video/clip/<id>` | Einbettbare Reels & Clips (`chip`, `card`, `embed`, `stage` inkl. Live-Sync) |
+| Preset & Export | `sideline://video/preset/latest-edited-video` / `entities:data-export` | Startseiten-Preset sowie Daten-Export (`sideline.play-dataset.v1`) |
 
 ### Genutzte Core- & Plugin-Schnittstellen (Eingehend)
 

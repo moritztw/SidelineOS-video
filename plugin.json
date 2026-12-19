@@ -18,7 +18,6 @@
     "notifications:send",
     "grants:manage",
     "metrics:emit",
-    "ui:entity-slot",
     "ui:entity-embed",
     "entities:data-export",
     "ui:account-panel",
@@ -78,17 +77,6 @@
       "defaultSpan": "half",
       "allowedSubjectModes": ["space", "viewer", "pin_creator", "member"],
       "defaultSubjectMode": "space"
-    }
-  ],
-  "entitySlots": [
-    {
-      "id": "event-videos",
-      "targetEntityType": "event",
-      "label": "Videos",
-      "labelEn": "Videos",
-      "order": 30,
-      "placement": "tab",
-      "region": "tab"
     }
   ],
   "entityRoutes": [
