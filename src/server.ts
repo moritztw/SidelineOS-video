@@ -1,13 +1,17 @@
 import crypto from 'node:crypto';
 import type {
   ActiveScope,
+  EntityHookKontext,
   GrantPermission,
+  MemberSpaceSummary,
   ObjectLocation,
+  PickableEntityItem,
   PluginBackendKontext,
   PluginDbScope,
   PluginSearchResultItem,
   PluginStorageScope,
   PrincipalRef,
+  ResolvedEntitySummary,
   SidelineBackendPlugin,
   SpaceRolle,
   StorageNodeOwnerScope,
@@ -3302,6 +3306,68 @@ export const backendPlugin: SidelineBackendPlugin = {
     }
 
     // --- 6. Reel Details / Update / Delete + Zero-Copy Storage Cleanup ---
+    const clipDetailMatch = pfad.match(/^\/clips\/([^/]+)$/);
+    if (method === 'GET' && clipDetailMatch) {
+      const clipId = decodeURIComponent(clipDetailMatch[1]);
+      const playLookup = await ctx.db.query<{
+        id: string;
+        reel_id: string;
+        team_id: string;
+        play_number: number;
+      }>(
+        `SELECT id, reel_id, team_id, play_number
+         FROM mod_video_plays
+         WHERE id = $1
+         LIMIT 1`,
+        [clipId]
+      );
+      const playRow = playLookup.rows[0];
+      if (!playRow) {
+        return { status: 404, body: { fehler: 'Video-Clip nicht gefunden.' } };
+      }
+      const zugriff = await loeseReelZugriffFuerTeamAuf(ctx, playRow.reel_id);
+      if (!zugriff) {
+        return { status: 404, body: { fehler: 'Zugehöriges Video-Reel nicht gefunden.' } };
+      }
+      if (!darfBenutzerReelSehen(ctx, zugriff)) {
+        return { status: 403, body: { fehler: 'Keine Sichtbarkeitsberechtigung für diesen Clip.' } };
+      }
+      const quellTeamFuerDaten =
+        zugriff.accessMode === 'READ_ONLY' || zugriff.istVirtuellerClubZugriff || !zugriff.isOwner
+          ? zugriff.ownerTeamId || teamId
+          : teamId;
+      const plays = await ladePlaysFuerReel(
+        ctx.db,
+        playRow.reel_id,
+        quellTeamFuerDaten,
+        zugriff.allowedFields,
+        zugriff.playbackBridgeRequired ? undefined : ctx.storage
+      );
+      const play = plays.find((p) => p.id === clipId) ?? plays.find((p) => p.playNumber === playRow.play_number) ?? null;
+      if (!play) {
+        return { status: 404, body: { fehler: 'Video-Clip nicht gefunden.' } };
+      }
+      const angles = Array.from(new Set(plays.flatMap((p) => Object.keys(p.sources))));
+      return {
+        status: 200,
+        body: {
+          clipId: play.id,
+          reelId: playRow.reel_id,
+          reel: {
+            id: zugriff.reelId,
+            title: zugriff.title,
+            category: zugriff.category,
+            eventDate: zugriff.eventDate,
+            saison: zugriff.season,
+            playCount: plays.length,
+            angles: angles.length > 0 ? angles : ['SIDELINE'],
+            storageNodeId: zugriff.storageNodeId || 'default',
+          },
+          play,
+        },
+      };
+    }
+
     const reelMatch = pfad.match(/^\/reels\/([^/]+)$/);
     if (reelMatch) {
       const reelId = decodeURIComponent(reelMatch[1]);
@@ -4746,6 +4812,704 @@ export const backendPlugin: SidelineBackendPlugin = {
 
     return ergebnisse.slice(0, 10);
   },
+
+  async listPickableEntities(params, ctx): Promise<readonly PickableEntityItem[]> {
+    const suchbegriff = (params.query ?? '').trim();
+    const entityTypeFilter = params.entityType?.trim() || undefined;
+    const limit = Math.max(1, Math.min(50, Number(params.limit) || 20));
+    const scopeIds = ermittleEntitySuchScopeIds(ctx);
+    const pattern = suchbegriff ? `%${suchbegriff}%` : null;
+
+    const ergebnisse: PickableEntityItem[] = [];
+    const gesehenUris = new Set<string>();
+
+    // 1. Reels (kind: 'item', type: 'reel')
+    if (!entityTypeFilter || entityTypeFilter === 'reel') {
+      try {
+        const res = await ctx.db.query<{
+          reel_id: string;
+          team_id: string;
+          title: string;
+          category: VideoKategorie;
+          event_date: string;
+          season: string;
+          updated_at: string;
+        }>(
+          pattern
+            ? `SELECT DISTINCT ON (a.reel_id)
+                      a.reel_id, a.team_id, a.title, a.category, a.event_date, a.season, a.updated_at
+               FROM mod_video_team_reel_access a
+               WHERE a.team_id = ANY($1::text[])
+                 AND (a.title ILIKE $2 OR a.category ILIKE $2 OR a.season ILIKE $2)
+               ORDER BY a.reel_id, a.updated_at DESC
+               LIMIT $3`
+            : `SELECT DISTINCT ON (a.reel_id)
+                      a.reel_id, a.team_id, a.title, a.category, a.event_date, a.season, a.updated_at
+               FROM mod_video_team_reel_access a
+               WHERE a.team_id = ANY($1::text[])
+               ORDER BY a.reel_id, a.updated_at DESC
+               LIMIT $2`,
+          pattern ? [scopeIds, pattern, limit * 2] : [scopeIds, limit * 2]
+        );
+
+        const sortiert = [...res.rows].sort((a, b) =>
+          String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? ''))
+        );
+
+        for (const row of sortiert) {
+          if (ergebnisse.length >= limit) break;
+          const uri = `sideline://video/reel/${row.reel_id}`;
+          if (gesehenUris.has(uri)) continue;
+          const check = await loeseReelZugriffFuerEntityHook(ctx, row.reel_id);
+          if (check.status !== 'OK') continue;
+          gesehenUris.add(uri);
+          ergebnisse.push({
+            uri,
+            pluginId: ctx.pluginId || 'video',
+            entityType: 'reel',
+            id: row.reel_id,
+            kind: 'item',
+            title: check.zugriff.title,
+            subtitle: `${kategorieAnzeigeName(check.zugriff.category)} · ${check.zugriff.eventDate} · Saison ${check.zugriff.season}`,
+            badge: kategorieAnzeigeName(check.zugriff.category),
+            icon: 'film',
+            updatedAt: check.zugriff.updatedAt,
+            spaceId: row.team_id?.startsWith('user:') ? null : row.team_id || null,
+          });
+        }
+      } catch {
+        // Ignorieren bei minimalen DB-Mocks
+      }
+
+      if (ergebnisse.length < limit && ctx.grants) {
+        try {
+          const grants = await ctx.grants.listAccessibleForCurrentUser('reel');
+          const lower = suchbegriff.toLowerCase();
+          for (const g of grants) {
+            if (ergebnisse.length >= limit) break;
+            const uri = `sideline://video/reel/${g.resourceId}`;
+            if (gesehenUris.has(uri)) continue;
+            const check = await loeseReelZugriffFuerEntityHook(ctx, g.resourceId);
+            if (check.status !== 'OK') continue;
+            if (
+              lower &&
+              !check.zugriff.title.toLowerCase().includes(lower) &&
+              !check.zugriff.category.toLowerCase().includes(lower) &&
+              !check.zugriff.season.toLowerCase().includes(lower)
+            ) {
+              continue;
+            }
+            gesehenUris.add(uri);
+            ergebnisse.push({
+              uri,
+              pluginId: ctx.pluginId || 'video',
+              entityType: 'reel',
+              id: g.resourceId,
+              kind: 'item',
+              title: check.zugriff.title,
+              subtitle: `${kategorieAnzeigeName(check.zugriff.category)} · ${check.zugriff.eventDate} · Geteilt`,
+              badge: 'Geteilt',
+              icon: 'film',
+              updatedAt: check.zugriff.updatedAt,
+              spaceId:
+                check.zugriff.ownerTeamId && !check.zugriff.ownerTeamId.startsWith('user:')
+                  ? check.zugriff.ownerTeamId
+                  : null,
+            });
+          }
+        } catch {
+          // Optionaler Grant-Fallback
+        }
+      }
+    }
+
+    // 2. Clips / einzelne Spielzüge (kind: 'item', type: 'clip')
+    if (ergebnisse.length < limit && (!entityTypeFilter || entityTypeFilter === 'clip')) {
+      const restLimit = limit - ergebnisse.length;
+      try {
+        const clipRes = await ctx.db.query<{
+          play_id: string;
+          reel_id: string;
+          team_id: string;
+          play_number: number;
+          breakdown_json: unknown;
+          updated_at: string;
+          reel_title: string;
+          event_date: string;
+        }>(
+          pattern
+            ? `SELECT p.id AS play_id, p.reel_id, p.team_id, p.play_number, p.breakdown_json,
+                      p.updated_at, a.title AS reel_title, a.event_date
+               FROM mod_video_plays p
+               JOIN mod_video_team_reel_access a
+                 ON a.reel_id = p.reel_id AND a.team_id = p.team_id
+               WHERE p.team_id = ANY($1::text[])
+                 AND (
+                   a.title ILIKE $2
+                   OR CAST(p.play_number AS text) ILIKE $2
+                   OR COALESCE(p.breakdown_json::text, '') ILIKE $2
+                 )
+               ORDER BY p.updated_at DESC, p.play_number ASC
+               LIMIT $3`
+            : `SELECT p.id AS play_id, p.reel_id, p.team_id, p.play_number, p.breakdown_json,
+                      p.updated_at, a.title AS reel_title, a.event_date
+               FROM mod_video_plays p
+               JOIN mod_video_team_reel_access a
+                 ON a.reel_id = p.reel_id AND a.team_id = p.team_id
+               WHERE p.team_id = ANY($1::text[])
+               ORDER BY p.updated_at DESC, p.play_number ASC
+               LIMIT $2`,
+          pattern ? [scopeIds, pattern, restLimit * 2] : [scopeIds, restLimit * 2]
+        );
+
+        const reelCheckCache = new Map<string, Awaited<ReturnType<typeof loeseReelZugriffFuerEntityHook>>>();
+        for (const row of clipRes.rows) {
+          if (ergebnisse.length >= limit) break;
+          const uri = `sideline://video/clip/${row.play_id}`;
+          if (gesehenUris.has(uri)) continue;
+
+          let check = reelCheckCache.get(row.reel_id);
+          if (!check) {
+            check = await loeseReelZugriffFuerEntityHook(ctx, row.reel_id);
+            reelCheckCache.set(row.reel_id, check);
+          }
+          if (check.status !== 'OK') continue;
+
+          const rawBreakdown = parseJson<PlayBreakdownDaten>(row.breakdown_json, {});
+          const breakdown = check.zugriff.allowedFields
+            ? filtereBreakdownAufFelder(rawBreakdown, check.zugriff.allowedFields)
+            : rawBreakdown;
+          const kurzInfo = formatiereClipBreakdownKurz(breakdown);
+
+          gesehenUris.add(uri);
+          ergebnisse.push({
+            uri,
+            pluginId: ctx.pluginId || 'video',
+            entityType: 'clip',
+            id: row.play_id,
+            kind: 'item',
+            title: `Play #${row.play_number} · ${check.zugriff.title}`,
+            subtitle: kurzInfo ? `${kurzInfo} · ${row.event_date}` : `${row.event_date} · Spielzug #${row.play_number}`,
+            badge: 'Clip',
+            icon: 'film',
+            updatedAt: row.updated_at,
+            spaceId: row.team_id?.startsWith('user:') ? null : row.team_id || null,
+          });
+        }
+      } catch {
+        // Ignorieren bei minimalen DB-Mocks
+      }
+    }
+
+    return ergebnisse.slice(0, limit);
+  },
+
+  async resolveEntities(params, ctx): Promise<readonly ResolvedEntitySummary[]> {
+    const anfragen = (params.requests ?? []).slice(0, 50);
+    const pluginId = ctx.pluginId || 'video';
+    const ergebnisse: ResolvedEntitySummary[] = [];
+
+    for (const req of anfragen) {
+      // A) Dynamisches Preset: latest-edited-video (abwärtskompatibel auch last-edited-video)
+      if (
+        req.entityType === 'preset' &&
+        (req.id === 'latest-edited-video' || req.id === 'last-edited-video')
+      ) {
+        const subjectMode =
+          req.subjectMode ?? req.config?.subjectMode ?? (ctx.space ? 'space' : 'viewer');
+        const subjectUserUuid =
+          subjectMode === 'viewer'
+            ? ctx.user.uuid
+            : (req.subjectUserUuid ?? req.config?.subjectUserUuid ?? null);
+
+        const kandidat = await findeNeuestesBearbeitetesReelFuerPreset(
+          ctx,
+          subjectMode,
+          subjectUserUuid
+        );
+
+        if (!kandidat) {
+          ergebnisse.push({
+            uri: req.uri,
+            pluginId,
+            entityType: 'preset',
+            id: req.id,
+            kind: 'preset',
+            accessible: true,
+            title: 'Noch kein Video vorhanden',
+            subtitle: 'Lade ein Video hoch, damit es hier direkt angezeigt wird.',
+            badge: 'Video',
+            icon: 'film',
+            routeSegment: 'upload',
+            supportedModes: ['card', 'embed'],
+            summaryFields: [],
+          });
+          continue;
+        }
+
+        const stats = await ladeReelKompaktStatistik(ctx.db, kandidat.zugriff.reelId, kandidat.zugriff.ownerTeamId);
+        ergebnisse.push({
+          uri: req.uri,
+          pluginId,
+          entityType: 'preset',
+          id: req.id,
+          kind: 'preset',
+          accessible: true,
+          title: kandidat.zugriff.title,
+          subtitle: `${kategorieAnzeigeName(kandidat.zugriff.category)} · ${kandidat.zugriff.eventDate} · ${stats.playCount} Spielzüge`,
+          badge: kategorieAnzeigeName(kandidat.zugriff.category),
+          icon: 'film',
+          routeSegment: `film-room?reelId=${encodeURIComponent(kandidat.zugriff.reelId)}`,
+          supportedModes: ['card', 'embed'],
+          updatedAt: kandidat.zugriff.updatedAt,
+          summaryFields: [
+            { label: 'Datum', value: kandidat.zugriff.eventDate },
+            { label: 'Kategorie', value: kategorieAnzeigeName(kandidat.zugriff.category) },
+            { label: 'Spielzüge', value: String(stats.playCount) },
+            { label: 'Saison', value: kandidat.zugriff.season || '—' },
+          ],
+        });
+        continue;
+      }
+
+      // B) Konkretes Video-Reel
+      if (req.entityType === 'reel') {
+        const check = await loeseReelZugriffFuerEntityHook(ctx, req.id);
+        if (check.status !== 'OK') {
+          const istNichtGefunden = check.status === 'NOT_FOUND';
+          ergebnisse.push({
+            uri: req.uri,
+            pluginId,
+            entityType: 'reel',
+            id: req.id,
+            kind: 'item',
+            accessible: false,
+            title: istNichtGefunden ? 'Video nicht gefunden' : 'Geschützter Inhalt',
+            icon: 'film',
+            unavailableReason: istNichtGefunden ? 'NOT_FOUND' : 'FORBIDDEN',
+          });
+          continue;
+        }
+
+        const stats = await ladeReelKompaktStatistik(ctx.db, check.zugriff.reelId, check.zugriff.ownerTeamId);
+        ergebnisse.push({
+          uri: req.uri,
+          pluginId,
+          entityType: 'reel',
+          id: req.id,
+          kind: 'item',
+          accessible: true,
+          title: check.zugriff.title,
+          subtitle: `${kategorieAnzeigeName(check.zugriff.category)} · ${check.zugriff.eventDate} · ${stats.playCount} Spielzüge`,
+          badge: kategorieAnzeigeName(check.zugriff.category),
+          icon: 'film',
+          routeSegment: `film-room?reelId=${encodeURIComponent(check.zugriff.reelId)}`,
+          supportedModes: ['chip', 'card', 'embed', 'stage'],
+          updatedAt: check.zugriff.updatedAt,
+          summaryFields: [
+            { label: 'Datum', value: check.zugriff.eventDate },
+            { label: 'Kategorie', value: kategorieAnzeigeName(check.zugriff.category) },
+            { label: 'Spielzüge', value: String(stats.playCount) },
+            { label: 'Winkel', value: stats.angles.join(' / ') || 'SIDELINE' },
+          ],
+        });
+        continue;
+      }
+
+      // C) Einzelner Video-Clip (mod_video_plays)
+      if (req.entityType === 'clip') {
+        const playRes = await ctx.db.query<{
+          id: string;
+          reel_id: string;
+          play_number: number;
+          breakdown_json: unknown;
+          updated_at: string;
+        }>(
+          `SELECT id, reel_id, play_number, breakdown_json, updated_at
+           FROM mod_video_plays
+           WHERE id = $1
+           LIMIT 1`,
+          [req.id]
+        );
+        const playRow = playRes.rows[0];
+        if (!playRow) {
+          ergebnisse.push({
+            uri: req.uri,
+            pluginId,
+            entityType: 'clip',
+            id: req.id,
+            kind: 'item',
+            accessible: false,
+            title: 'Clip nicht gefunden',
+            icon: 'film',
+            unavailableReason: 'NOT_FOUND',
+          });
+          continue;
+        }
+
+        const check = await loeseReelZugriffFuerEntityHook(ctx, playRow.reel_id);
+        if (check.status !== 'OK') {
+          ergebnisse.push({
+            uri: req.uri,
+            pluginId,
+            entityType: 'clip',
+            id: req.id,
+            kind: 'item',
+            accessible: false,
+            title: 'Geschützter Inhalt',
+            icon: 'film',
+            unavailableReason: check.status === 'NOT_FOUND' ? 'NOT_FOUND' : 'FORBIDDEN',
+          });
+          continue;
+        }
+
+        const rawBreakdown = parseJson<PlayBreakdownDaten>(playRow.breakdown_json, {});
+        const breakdown = check.zugriff.allowedFields
+          ? filtereBreakdownAufFelder(rawBreakdown, check.zugriff.allowedFields)
+          : rawBreakdown;
+        const kurzInfo = formatiereClipBreakdownKurz(breakdown);
+        const summaryFields: Array<{ label: string; value: string }> = [
+          { label: 'Video', value: check.zugriff.title },
+          { label: 'Spielzug', value: `#${playRow.play_number}` },
+        ];
+        if (breakdown.odk) summaryFields.push({ label: 'ODK', value: String(breakdown.odk) });
+        if (breakdown.off_form) summaryFields.push({ label: 'Formation', value: String(breakdown.off_form) });
+        if (breakdown.off_play) summaryFields.push({ label: 'Play', value: String(breakdown.off_play) });
+
+        ergebnisse.push({
+          uri: req.uri,
+          pluginId,
+          entityType: 'clip',
+          id: req.id,
+          kind: 'item',
+          accessible: true,
+          title: `Play #${playRow.play_number} · ${check.zugriff.title}`,
+          subtitle: kurzInfo || `${kategorieAnzeigeName(check.zugriff.category)} · ${check.zugriff.eventDate}`,
+          badge: 'Clip',
+          icon: 'film',
+          routeSegment: `film-room?clipId=${encodeURIComponent(playRow.id)}`,
+          supportedModes: ['chip', 'card', 'embed', 'stage'],
+          updatedAt: playRow.updated_at,
+          summaryFields: summaryFields.slice(0, 6),
+        });
+        continue;
+      }
+
+      ergebnisse.push({
+        uri: req.uri,
+        pluginId,
+        entityType: req.entityType,
+        id: req.id,
+        kind: req.entityType === 'preset' ? 'preset' : 'item',
+        accessible: false,
+        title: 'Unbekannter Entitätstyp',
+        icon: 'film',
+        unavailableReason: 'NOT_FOUND',
+      });
+    }
+
+    return ergebnisse;
+  },
+
+  async exportEntityData(params, ctx): Promise<unknown> {
+    if (params.entityType !== 'reel') {
+      const err = new Error(`Daten-Export für Entitätstyp "${params.entityType}" nicht unterstützt.`);
+      (err as { status?: number }).status = 400;
+      throw err;
+    }
+    if (params.schema !== 'sideline.play-dataset.v1') {
+      const err = new Error(`Unbekanntes Daten-Schema "${params.schema}".`);
+      (err as { status?: number }).status = 400;
+      throw err;
+    }
+
+    const check = await loeseReelZugriffFuerEntityHook(ctx, params.id);
+    if (check.status !== 'OK') {
+      const istNichtGefunden = check.status === 'NOT_FOUND';
+      const err = new Error(
+        istNichtGefunden
+          ? 'Video-Reel nicht gefunden.'
+          : 'Keine Berechtigung zum Exportieren dieses Video-Reels.'
+      );
+      (err as { status?: number }).status = istNichtGefunden ? 404 : 403;
+      throw err;
+    }
+
+    const quellTeam =
+      check.zugriff.accessMode === 'READ_ONLY' ||
+      check.zugriff.istVirtuellerClubZugriff ||
+      !check.zugriff.isOwner
+        ? check.zugriff.ownerTeamId || ermittleScopeWorkspaceId(check.evalCtx)
+        : ermittleScopeWorkspaceId(check.evalCtx);
+
+    const plays = await ladePlaysFuerReel(
+      ctx.db,
+      check.zugriff.reelId,
+      quellTeam,
+      check.zugriff.allowedFields
+    );
+
+    return {
+      schema: 'sideline.play-dataset.v1',
+      uri: params.uri,
+      reelId: check.zugriff.reelId,
+      title: check.zugriff.title,
+      category: check.zugriff.category,
+      eventDate: check.zugriff.eventDate,
+      season: check.zugriff.season,
+      playCount: plays.length,
+      plays: plays.map((p) => ({
+        playId: p.id,
+        playNumber: p.playNumber,
+        angles: Object.keys(p.sources),
+        breakdown: p.breakdown,
+      })),
+    };
+  },
 };
+
+function kategorieAnzeigeName(category: VideoKategorie): string {
+  if (category === 'PRACTICE') return 'Training';
+  if (category === 'SCOUTING') return 'Scouting';
+  if (category === 'SELF_SCOUT') return 'Self-Scout';
+  return 'Spiel';
+}
+
+function formatiereClipBreakdownKurz(breakdown: PlayBreakdownDaten): string {
+  const teile: string[] = [];
+  if (breakdown.odk) teile.push(String(breakdown.odk));
+  if (breakdown.dn && breakdown.dist !== undefined) {
+    teile.push(`${breakdown.dn}&${breakdown.dist}`);
+  }
+  if (breakdown.off_form) teile.push(String(breakdown.off_form));
+  if (breakdown.off_play) teile.push(String(breakdown.off_play));
+  return teile.slice(0, 3).join(' · ');
+}
+
+function ermittleEntitySuchScopeIds(ctx: EntityHookKontext): string[] {
+  const ids: string[] = [];
+  if (ctx.space?.id) ids.push(ctx.space.id);
+  ids.push(`user:${ctx.user.uuid}`);
+  for (const ms of ctx.memberSpaces ?? []) {
+    if (!ids.includes(ms.spaceId)) ids.push(ms.spaceId);
+  }
+  return ids;
+}
+
+function erstelleEntityBackendKontext(
+  ctx: EntityHookKontext,
+  overrideScope?: { type: 'user' } | { type: 'space'; memberSpace: MemberSpaceSummary }
+): PluginBackendKontext {
+  if (overrideScope?.type === 'user') {
+    return {
+      pluginId: ctx.pluginId,
+      manifest: ctx.manifest,
+      db: ctx.db,
+      grants: ctx.grants,
+      user: ctx.user,
+      locale: 'de',
+      activeScope: { type: 'user', id: ctx.user.uuid },
+      space: null,
+      effectiveRole: 'SPACE_ADMIN',
+      userTags: [],
+      memberSpaces: ctx.memberSpaces ?? [],
+      isReadOnly: false,
+      hasPermission: () => true,
+      hasApprovedCapability: () => false,
+    };
+  }
+
+  if (overrideScope?.type === 'space') {
+    const ms = overrideScope.memberSpace;
+    return {
+      pluginId: ctx.pluginId,
+      manifest: ctx.manifest,
+      db: ctx.db,
+      grants: ctx.grants,
+      user: ctx.user,
+      locale: 'de',
+      activeScope: { type: 'space', id: ms.spaceId, spaceId: ms.spaceId },
+      space: {
+        id: ms.spaceId,
+        parentSpaceId: ms.parentSpaceId,
+        rootSpaceId: ms.rootSpaceId,
+        depth: ms.depth,
+        slug: ms.slug,
+        name: ms.name,
+        kind: ms.kind,
+        description: '',
+        accentColor: ms.accentColor,
+        visibility: 'org',
+        joinPolicy: 'invite_only',
+        memberListVisibility: 'members',
+        status: ms.status,
+        inheritParentAdmins: true,
+        storageMode: 'own',
+        speicher: {
+          nodeId: 'default',
+          quotaBytes: null,
+          usedBytes: 0,
+          softLimitPercent: 90,
+          auslastungProzent: null,
+          softLimitErreicht: false,
+          hardLimitErreicht: false,
+        },
+        metadata: {},
+        createdAt: '',
+      },
+      effectiveRole: ms.effectiveRole,
+      userTags: ms.tags ?? [],
+      memberSpaces: ctx.memberSpaces ?? [],
+      isReadOnly: ms.status !== 'ACTIVE' || ms.effectiveRole === 'GUEST',
+      hasPermission: () => true,
+      hasApprovedCapability: () => false,
+    };
+  }
+
+  return {
+    pluginId: ctx.pluginId,
+    manifest: ctx.manifest,
+    db: ctx.db,
+    grants: ctx.grants,
+    user: ctx.user,
+    locale: 'de',
+    activeScope: ctx.activeScope,
+    space: ctx.space,
+    effectiveRole: ctx.effectiveRole,
+    userTags: ctx.userTags ?? [],
+    memberSpaces: ctx.memberSpaces ?? [],
+    isReadOnly: ctx.space ? ctx.space.status !== 'ACTIVE' || ctx.effectiveRole === 'GUEST' : false,
+    hasPermission: () => true,
+    hasApprovedCapability: () => false,
+  };
+}
+
+async function loeseReelZugriffFuerEntityHook(
+  ctx: EntityHookKontext,
+  reelId: string
+): Promise<
+  | { status: 'OK'; zugriff: GeloesterReelZugriff; evalCtx: PluginBackendKontext }
+  | { status: 'FORBIDDEN' | 'NOT_FOUND' }
+> {
+  // 1. Primärer Scope (aktiver Kontext inkl. Shares & Core-Grants)
+  const primaryCtx = erstelleEntityBackendKontext(ctx);
+  const primaryZugriff = await loeseReelZugriffFuerTeamAuf(primaryCtx, reelId);
+  if (primaryZugriff && darfBenutzerReelSehen(primaryCtx, primaryZugriff)) {
+    return { status: 'OK', zugriff: primaryZugriff, evalCtx: primaryCtx };
+  }
+
+  // 2. Prüfen ob das Reel überhaupt existiert (und in welchem Scope)
+  const accessRows = await ctx.db.query<{ team_id: string }>(
+    `SELECT team_id FROM mod_video_team_reel_access WHERE reel_id = $1`,
+    [reelId]
+  );
+  if (accessRows.rows.length === 0) {
+    const mediaCheck = await ctx.db.query<{ id: string }>(
+      `SELECT id FROM mod_video_media_reels WHERE id = $1 LIMIT 1`,
+      [reelId]
+    );
+    if (mediaCheck.rows.length === 0) {
+      return { status: 'NOT_FOUND' };
+    }
+  }
+
+  // 3. Cross-Scope-Prüfung über User-Scope & alle memberSpaces des aktuellen Nutzers
+  const teamIds = new Set(accessRows.rows.map((r) => r.team_id));
+  const userScopeKey = `user:${ctx.user.uuid}`;
+  if (ctx.space && teamIds.has(userScopeKey)) {
+    const userCtx = erstelleEntityBackendKontext(ctx, { type: 'user' });
+    const userZugriff = await loeseReelZugriffFuerTeamAuf(userCtx, reelId);
+    if (userZugriff && darfBenutzerReelSehen(userCtx, userZugriff)) {
+      return { status: 'OK', zugriff: userZugriff, evalCtx: userCtx };
+    }
+  }
+
+  for (const ms of ctx.memberSpaces ?? []) {
+    if (ms.spaceId === ctx.space?.id) continue;
+    if (!teamIds.has(ms.spaceId)) continue;
+    const msCtx = erstelleEntityBackendKontext(ctx, { type: 'space', memberSpace: ms });
+    const msZugriff = await loeseReelZugriffFuerTeamAuf(msCtx, reelId);
+    if (msZugriff && darfBenutzerReelSehen(msCtx, msZugriff)) {
+      return { status: 'OK', zugriff: msZugriff, evalCtx: msCtx };
+    }
+  }
+
+  return { status: 'FORBIDDEN' };
+}
+
+async function ladeReelKompaktStatistik(
+  db: PluginDbScope,
+  reelId: string,
+  teamId: string
+): Promise<{ playCount: number; angles: string[] }> {
+  try {
+    const [playRes, angleRes] = await Promise.all([
+      db.query<{ cnt: number | string }>(
+        `SELECT COUNT(*) AS cnt FROM mod_video_plays WHERE reel_id = $1 AND team_id = $2`,
+        [reelId, teamId]
+      ),
+      db.query<{ angle_code: string }>(
+        `SELECT DISTINCT angle_code FROM mod_video_play_angles WHERE reel_id = $1`,
+        [reelId]
+      ),
+    ]);
+    return {
+      playCount: Number(playRes.rows[0]?.cnt ?? 0),
+      angles: angleRes.rows.map((r) => r.angle_code).filter(Boolean),
+    };
+  } catch {
+    return { playCount: 0, angles: [] };
+  }
+}
+
+async function findeNeuestesBearbeitetesReelFuerPreset(
+  ctx: EntityHookKontext,
+  subjectMode: 'viewer' | 'space' | 'pin_creator' | 'member',
+  subjectUserUuid: string | null
+): Promise<{ zugriff: GeloesterReelZugriff; evalCtx: PluginBackendKontext } | null> {
+  const scopeIds =
+    subjectMode === 'space' && ctx.space?.id
+      ? [ctx.space.id]
+      : ermittleEntitySuchScopeIds(ctx);
+
+  const filterUserId =
+    subjectMode === 'viewer'
+      ? ctx.user.uuid
+      : subjectMode === 'pin_creator' || subjectMode === 'member'
+        ? subjectUserUuid
+        : null;
+
+  try {
+    const res = await ctx.db.query<{ reel_id: string; updated_at: string }>(
+      filterUserId
+        ? `SELECT a.reel_id, a.updated_at
+           FROM mod_video_team_reel_access a
+           WHERE a.team_id = ANY($1::text[])
+             AND (a.created_by = $2 OR a.team_id = $3)
+           ORDER BY a.updated_at DESC
+           LIMIT 25`
+        : `SELECT a.reel_id, a.updated_at
+           FROM mod_video_team_reel_access a
+           WHERE a.team_id = ANY($1::text[])
+           ORDER BY a.updated_at DESC
+           LIMIT 25`,
+      filterUserId ? [scopeIds, filterUserId, `user:${filterUserId}`] : [scopeIds]
+    );
+
+    const gesehen = new Set<string>();
+    for (const row of res.rows) {
+      if (gesehen.has(row.reel_id)) continue;
+      gesehen.add(row.reel_id);
+      const check = await loeseReelZugriffFuerEntityHook(ctx, row.reel_id);
+      if (check.status === 'OK') {
+        return { zugriff: check.zugriff, evalCtx: check.evalCtx };
+      }
+    }
+  } catch {
+    // Fallback bei minimalen DB-Mocks
+  }
+
+  return null;
+}
 
 export default backendPlugin;

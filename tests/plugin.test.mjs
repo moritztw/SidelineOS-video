@@ -52,6 +52,8 @@ const GUELTIGE_V3_PERMISSIONS = new Set([
   'ui:home-widget',
   'ui:profile-tab',
   'ui:entity-slot',
+  'ui:entity-embed',
+  'entities:data-export',
   'ui:account-panel',
   'ui:space-panel',
   'ui:system-panel',
@@ -87,9 +89,26 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core SDK v3.0 
   assert.ok(manifest.permissions.includes('grants:manage'));
   assert.ok(manifest.permissions.includes('metrics:emit'));
   assert.ok(manifest.permissions.includes('ui:entity-slot'));
+  assert.ok(manifest.permissions.includes('ui:entity-embed'));
+  assert.ok(manifest.permissions.includes('entities:data-export'));
   for (const perm of manifest.permissions) {
     assert.ok(GUELTIGE_V3_PERMISSIONS.has(perm), `Unbekannte SDK-v3-Permission: ${perm}`);
   }
+  assert.ok(Array.isArray(manifest.entities) && manifest.entities.length === 3);
+  const reelEntity = manifest.entities.find((e) => e.type === 'reel' && e.kind === 'item');
+  const clipEntity = manifest.entities.find((e) => e.type === 'clip' && e.kind === 'item');
+  const presetEntity = manifest.entities.find(
+    (e) => e.type === 'preset' && e.presetId === 'latest-edited-video' && e.kind === 'preset'
+  );
+  assert.ok(reelEntity && reelEntity.supportsLiveSync === true);
+  assert.deepEqual(reelEntity.modes, ['chip', 'card', 'embed', 'stage']);
+  assert.deepEqual(reelEntity.dataSchemas, ['sideline.play-dataset.v1']);
+  assert.equal(reelEntity.quickCreate?.routeSegment, 'upload');
+  assert.ok(clipEntity && clipEntity.supportsLiveSync === true);
+  assert.ok(presetEntity && presetEntity.defaultPinned === true);
+  assert.deepEqual(presetEntity.allowedSubjectModes, ['space', 'viewer', 'pin_creator', 'member']);
+  assert.equal(presetEntity.defaultSubjectMode, 'space');
+
   assert.equal(manifest.navigation.surface, 'app');
   assert.equal(manifest.navigation.section, 'tactics');
   assert.deepEqual(manifest.navigation.scopes, ['user', 'space']);
@@ -98,13 +117,20 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core SDK v3.0 
   assert.ok(
     Array.isArray(manifest.entitySlots) &&
       manifest.entitySlots.some(
-        (s) => s.id === 'event-videos' && s.targetEntityType === 'event' && s.placement === 'tab'
+        (s) =>
+          s.id === 'event-videos' &&
+          s.targetEntityType === 'event' &&
+          s.placement === 'tab' &&
+          s.region === 'tab'
       )
   );
   assert.ok(
     Array.isArray(manifest.entityRoutes) &&
       manifest.entityRoutes.some(
         (r) => r.entityType === 'reel' && r.routeSegment === 'film-room' && r.paramKey === 'reelId'
+      ) &&
+      manifest.entityRoutes.some(
+        (r) => r.entityType === 'clip' && r.routeSegment === 'film-room' && r.paramKey === 'clipId'
       )
   );
   assert.match(manifest.repositoryUrl, /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/);
@@ -129,6 +155,10 @@ test('dist/client.js, dist/client.css, dist/server.mjs und dist/assets/demo-samp
   assert.doesNotMatch(clientCode, /dangerouslySetInnerHTML/);
   assert.match(clientCode, /export\s*\{[\s\S]*default[\s\S]*\}/);
   assert.match(clientCode, /EntitySlot/);
+  assert.match(clientCode, /EntityEmbed/);
+  assert.equal(typeof (serverMod.backendPlugin ?? serverMod.default).listPickableEntities, 'function');
+  assert.equal(typeof (serverMod.backendPlugin ?? serverMod.default).resolveEntities, 'function');
+  assert.equal(typeof (serverMod.backendPlugin ?? serverMod.default).exportEntityData, 'function');
   assert.match(clientCode, /bg-sl-surface/);
   assert.match(clientCode, /text-sl-heading/);
   assert.match(clientCode, /bg-sl-accent/);
@@ -943,4 +973,335 @@ test('Docs-as-Code Standard & Release-Workflow (video.tar.gz + sync-docs.yml)', 
   const releaseWorkflow = await fs.readFile(path.join(ROOT_DIR, '.github/workflows/release.yml'), 'utf8');
   assert.match(releaseWorkflow, /build-release\/video\.tar\.gz/);
   assert.match(releaseWorkflow, /build-release\/plugin\.json/);
+});
+
+test('SDK v3.0 Entity-System: listPickableEntities, resolveEntities (Preset/Clip/FORBIDDEN), exportEntityData & GET /clips/:id', async () => {
+  const serverMod = await import(pathToFileURL(path.join(ROOT_DIR, 'dist/server.mjs')).href);
+  const backend = serverMod.backendPlugin ?? serverMod.default;
+
+  const mediaReels = [
+    {
+      id: 'reel-public',
+      ref_count: 1,
+      owner_club_id: 'club-1',
+      owner_team_id: 'space-1',
+      owner_space_id: 'space-1',
+      owner_team_name: 'Seniors',
+      owner_scope: 'space:space-1',
+      created_by_user_id: 'u-coach',
+      storage_prefix: 'spaces/space-1/video/',
+      storage_node_id: 'pool-hot',
+      event_uri: null,
+      share_scope: 'SPACE_MEMBERS',
+      club_wide_access_mode: 'READ_ONLY',
+      total_size_bytes: 1024,
+      created_by: 'u-coach',
+      created_at: '2026-11-10T10:00:00Z',
+    },
+    {
+      id: 'reel-secret',
+      ref_count: 1,
+      owner_club_id: 'club-1',
+      owner_team_id: 'space-1',
+      owner_space_id: 'space-1',
+      owner_team_name: 'Seniors',
+      owner_scope: 'space:space-1',
+      created_by_user_id: 'u-coach',
+      storage_prefix: 'spaces/space-1/video/',
+      storage_node_id: 'pool-hot',
+      event_uri: null,
+      share_scope: 'PRIVATE_ADMIN',
+      club_wide_access_mode: 'READ_ONLY',
+      total_size_bytes: 2048,
+      created_by: 'u-coach',
+      created_at: '2026-11-12T10:00:00Z',
+    },
+  ];
+
+  const accessRows = [
+    {
+      id: 'acc-pub',
+      reel_id: 'reel-public',
+      team_id: 'space-1',
+      club_id: 'club-1',
+      season: '2026',
+      title: 'Heimspiel vs. Berlin',
+      category: 'GAME',
+      event_date: '2026-11-14',
+      visibility: 'ALL_MEMBERS',
+      access_mode: 'OWNER',
+      shared_from_team_id: null,
+      shared_from_team_name: null,
+      allowed_fields_json: null,
+      allowed_tags_json: '[]',
+      created_by: 'u-coach',
+      created_at: '2026-11-10T10:00:00Z',
+      updated_at: '2026-11-14T18:00:00Z',
+    },
+    {
+      id: 'acc-sec',
+      reel_id: 'reel-secret',
+      team_id: 'space-1',
+      club_id: 'club-1',
+      season: '2026',
+      title: 'Geheime Trainer-Analyse',
+      category: 'SCOUTING',
+      event_date: '2026-11-15',
+      visibility: 'STAFF_ONLY',
+      access_mode: 'OWNER',
+      shared_from_team_id: null,
+      shared_from_team_name: null,
+      allowed_fields_json: null,
+      allowed_tags_json: '[]',
+      created_by: 'u-coach',
+      created_at: '2026-11-12T10:00:00Z',
+      updated_at: '2026-11-15T18:00:00Z',
+    },
+  ];
+
+  const playsRows = [
+    {
+      id: 'play-pub-1',
+      reel_id: 'reel-public',
+      team_id: 'space-1',
+      play_number: 7,
+      sort_order: 1,
+      breakdown_json: JSON.stringify({ odk: 'O', dn: 1, dist: 10, off_form: 'Trips Right', off_play: 'Mesh' }),
+      updated_at: '2026-11-14T18:05:00Z',
+    },
+    {
+      id: 'play-sec-1',
+      reel_id: 'reel-secret',
+      team_id: 'space-1',
+      play_number: 1,
+      sort_order: 1,
+      breakdown_json: JSON.stringify({ odk: 'D', off_form: 'Secret Blitz' }),
+      updated_at: '2026-11-15T18:05:00Z',
+    },
+  ];
+
+  const mockDb = {
+    schemaName: 'plugin_video',
+    async query(sql, params = []) {
+      if (sql.includes('FROM mod_video_media_reels')) {
+        const hit = mediaReels.find((r) => r.id === params[0]);
+        return { rows: hit ? [hit] : [], rowCount: hit ? 1 : 0 };
+      }
+      if (sql.includes('FROM mod_video_shares')) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes('FROM mod_video_plays p') && sql.includes('JOIN mod_video_team_reel_access a')) {
+        const scopeIds = Array.isArray(params[0]) ? params[0] : [];
+        const rows = playsRows
+          .filter((p) => scopeIds.includes(p.team_id))
+          .map((p) => {
+            const acc = accessRows.find((a) => a.reel_id === p.reel_id && a.team_id === p.team_id);
+            return {
+              play_id: p.id,
+              reel_id: p.reel_id,
+              team_id: p.team_id,
+              play_number: p.play_number,
+              breakdown_json: p.breakdown_json,
+              updated_at: p.updated_at,
+              reel_title: acc?.title ?? '',
+              event_date: acc?.event_date ?? '',
+            };
+          });
+        return { rows, rowCount: rows.length };
+      }
+      if (sql.includes('SELECT COUNT(*) AS cnt FROM mod_video_plays')) {
+        const cnt = playsRows.filter((p) => p.reel_id === params[0] && p.team_id === params[1]).length;
+        return { rows: [{ cnt }], rowCount: 1 };
+      }
+      if (sql.includes('FROM mod_video_plays') && sql.includes('WHERE id = $1')) {
+        const hit = playsRows.find((p) => p.id === params[0]);
+        return { rows: hit ? [hit] : [], rowCount: hit ? 1 : 0 };
+      }
+      if (sql.includes('FROM mod_video_plays')) {
+        const rows = playsRows.filter((p) => p.reel_id === params[0]);
+        return { rows, rowCount: rows.length };
+      }
+      if (sql.includes('SELECT DISTINCT angle_code FROM mod_video_play_angles')) {
+        return { rows: [{ angle_code: 'SIDELINE' }, { angle_code: 'ENDZONE' }], rowCount: 2 };
+      }
+      if (sql.includes('FROM mod_video_play_angles')) {
+        return {
+          rows: [
+            {
+              id: 'ang-1',
+              play_id: 'play-pub-1',
+              angle_code: 'SIDELINE',
+              source_mode: 'CLIP_FILE',
+              s3_key: 'spaces/space-1/video/p7.mp4',
+              file_name: 'p7.mp4',
+              file_size_bytes: 512,
+              start_ms: 0,
+              end_ms: 8000,
+              offset_ms: null,
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+      if (sql.includes('FROM mod_video_team_reel_access')) {
+        if (sql.includes('WHERE reel_id = $1 AND team_id = $2')) {
+          const hit = accessRows.find((a) => a.reel_id === params[0] && a.team_id === params[1]);
+          return { rows: hit ? [hit] : [], rowCount: hit ? 1 : 0 };
+        }
+        if (sql.includes('WHERE reel_id = $1')) {
+          const rows = accessRows.filter((a) => a.reel_id === params[0]);
+          return { rows, rowCount: rows.length };
+        }
+        const scopeIds = Array.isArray(params[0]) ? params[0] : [];
+        let rows = accessRows.filter((a) => scopeIds.includes(a.team_id));
+        if (sql.includes('a.created_by = $2')) {
+          rows = rows.filter((a) => a.created_by === params[1] || a.team_id === params[2]);
+        }
+        rows = [...rows].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+        return { rows, rowCount: rows.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  const spaceObj = {
+    id: 'space-1',
+    parentSpaceId: null,
+    rootSpaceId: 'space-1',
+    depth: 0,
+    slug: 'seniors',
+    name: 'Seniors',
+    kind: 'team',
+    description: '',
+    accentColor: '#D97706',
+    visibility: 'org',
+    joinPolicy: 'invite_only',
+    memberListVisibility: 'members',
+    status: 'ACTIVE',
+    inheritParentAdmins: true,
+    storageMode: 'own',
+    speicher: {
+      nodeId: 'pool-hot',
+      quotaBytes: 100000,
+      usedBytes: 1000,
+      softLimitPercent: 90,
+      auslastungProzent: 1,
+      softLimitErreicht: false,
+      hardLimitErreicht: false,
+    },
+    metadata: {},
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+
+  const memberEntityCtx = {
+    pluginId: 'video',
+    manifest: backend.manifest,
+    db: mockDb,
+    user: { uuid: 'u-player', vollerName: 'Spieler', benutzername: 'player', email: 'p@x.de', istSysadmin: false },
+    activeScope: { type: 'space', id: 'space-1', spaceId: 'space-1' },
+    space: spaceObj,
+    effectiveRole: 'MEMBER',
+    userTags: [],
+    memberSpaces: [],
+  };
+
+  // 1. listPickableEntities: MEMBER darf NUR reel-public + play-pub-1 sehen, NIEMALS reel-secret!
+  const pickItems = await backend.listPickableEntities({ query: '', limit: 20 }, memberEntityCtx);
+  assert.ok(pickItems.some((i) => i.uri === 'sideline://video/reel/reel-public'));
+  assert.ok(pickItems.some((i) => i.uri === 'sideline://video/clip/play-pub-1'));
+  assert.equal(pickItems.some((i) => i.id === 'reel-secret' || i.id === 'play-sec-1'), false);
+
+  // 2. resolveEntities: Batch aus public reel, secret reel (FORBIDDEN ohne Titel-Leak), clip, NOT_FOUND & Preset
+  const resolved = await backend.resolveEntities(
+    {
+      requests: [
+        { uri: 'sideline://video/reel/reel-public', entityType: 'reel', id: 'reel-public' },
+        { uri: 'sideline://video/reel/reel-secret', entityType: 'reel', id: 'reel-secret' },
+        { uri: 'sideline://video/clip/play-pub-1', entityType: 'clip', id: 'play-pub-1' },
+        { uri: 'sideline://video/reel/unknown-999', entityType: 'reel', id: 'unknown-999' },
+        {
+          uri: 'sideline://video/preset/latest-edited-video',
+          entityType: 'preset',
+          id: 'latest-edited-video',
+          subjectMode: 'space',
+        },
+      ],
+    },
+    memberEntityCtx
+  );
+  assert.equal(resolved.length, 5);
+  assert.equal(resolved[0].accessible, true);
+  assert.equal(resolved[0].title, 'Heimspiel vs. Berlin');
+  assert.equal(resolved[0].routeSegment, 'film-room?reelId=reel-public');
+
+  // FORBIDDEN darf den vertraulichen Titel NICHT leaken!
+  assert.equal(resolved[1].accessible, false);
+  assert.equal(resolved[1].unavailableReason, 'FORBIDDEN');
+  assert.equal(resolved[1].title, 'Geschützter Inhalt');
+
+  // Clip-Auflösung
+  assert.equal(resolved[2].accessible, true);
+  assert.match(resolved[2].title, /Play #7/);
+  assert.equal(resolved[2].routeSegment, 'film-room?clipId=play-pub-1');
+
+  // NOT_FOUND
+  assert.equal(resolved[3].accessible, false);
+  assert.equal(resolved[3].unavailableReason, 'NOT_FOUND');
+
+  // Preset latest-edited-video überspringt das neuere, aber geheime Reel und liefert reel-public!
+  assert.equal(resolved[4].accessible, true);
+  assert.equal(resolved[4].kind, 'preset');
+  assert.equal(resolved[4].title, 'Heimspiel vs. Berlin');
+  assert.equal(resolved[4].routeSegment, 'film-room?reelId=reel-public');
+
+  // 3. exportEntityData (sideline.play-dataset.v1)
+  const dataset = await backend.exportEntityData(
+    {
+      uri: 'sideline://video/reel/reel-public',
+      entityType: 'reel',
+      id: 'reel-public',
+      schema: 'sideline.play-dataset.v1',
+    },
+    memberEntityCtx
+  );
+  assert.equal(dataset.schema, 'sideline.play-dataset.v1');
+  assert.equal(dataset.playCount, 1);
+  assert.equal(dataset.plays[0].breakdown.off_form, 'Trips Right');
+
+  // Unberechtigter Daten-Export -> 403 Fehler
+  await assert.rejects(
+    () =>
+      backend.exportEntityData(
+        {
+          uri: 'sideline://video/reel/reel-secret',
+          entityType: 'reel',
+          id: 'reel-secret',
+          schema: 'sideline.play-dataset.v1',
+        },
+        memberEntityCtx
+      ),
+    (err) => err && err.status === 403
+  );
+
+  // 4. GET /clips/:id liefert Play + signierte Stream-URL
+  const clipRes = await backend.handleRequest(
+    { method: 'GET', path: '/clips/play-pub-1', scope: 'space', params: {}, query: {}, body: null },
+    {
+      ...memberEntityCtx,
+      locale: 'de',
+      isReadOnly: false,
+      hasPermission: () => true,
+      hasApprovedCapability: () => false,
+      storage: {
+        prefix: 'spaces/space-1/video',
+        async getSignedDownloadUrl({ objectPath }) {
+          return { url: `https://signed.example/${objectPath}`, key: objectPath, expiresIn: 900 };
+        },
+      },
+    }
+  );
+  assert.equal(clipRes.status, 200);
+  assert.equal(clipRes.body.reelId, 'reel-public');
+  assert.equal(clipRes.body.play.id, 'play-pub-1');
+  assert.match(clipRes.body.play.sources.SIDELINE.streamUrl, /^https:\/\/signed\.example\//);
 });

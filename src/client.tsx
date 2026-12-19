@@ -15,6 +15,7 @@ import { PublicShareView } from './components/PublicShareView';
 import { SmartPlaylistView } from './components/SmartPlaylistView';
 import { SyncAndCutView } from './components/SyncAndCutView';
 import { UploadPanel } from './components/UploadPanel';
+import { VideoEntityEmbed } from './components/VideoEntityEmbed';
 import { VideoSettingsPanel } from './components/VideoSettingsPanels';
 import {
   VideoAnalysisProvider,
@@ -26,7 +27,7 @@ import { ermittleAktivenScope } from './services/sharePermissions';
 
 function VideoMainShell({ ctx }: { ctx: PluginLaufzeitKontext }) {
   const t = erstelleVideoTranslator(ctx.locale);
-  const { ladeBasisDaten, oeffneReel, aktivesReel, gewaehlteSaison, isZeroStorageDemo } =
+  const { ladeBasisDaten, oeffneReel, oeffneClip, aktivesReel, gewaehlteSaison, isZeroStorageDemo } =
     useVideoAnalysis();
 
   const aktiverScope = ermittleAktivenScope(ctx);
@@ -41,17 +42,22 @@ function VideoMainShell({ ctx }: { ctx: PluginLaufzeitKontext }) {
 
   const [basisView, viewQuery = ''] = ctx.activeView.split('?');
 
-  // entityRoutes Deep-Link (z.B. sideline://video/reel/<id> -> film-room?reelId=<id>)
+  // entityRoutes Deep-Links (sideline://video/reel/<id> -> film-room?reelId=<id>, clip -> clipId=<id>)
   useEffect(() => {
     if (basisView !== 'film-room') return;
     const viewParams = new URLSearchParams(viewQuery);
     const windowParams =
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const zielClipId = (viewParams.get('clipId') ?? windowParams?.get('clipId') ?? '').trim();
+    if (zielClipId) {
+      void oeffneClip(zielClipId);
+      return;
+    }
     const zielReelId = (viewParams.get('reelId') ?? windowParams?.get('reelId') ?? '').trim();
     if (zielReelId && aktivesReel?.id !== zielReelId) {
       void oeffneReel(zielReelId);
     }
-  }, [basisView, viewQuery, aktivesReel?.id, oeffneReel]);
+  }, [basisView, viewQuery, aktivesReel?.id, oeffneReel, oeffneClip]);
 
   const istSpaceAdminAnsicht =
     basisView === 'space-library' || basisView === 'club-library';
@@ -126,6 +132,7 @@ const plugin = definierePlugin({
   OeffentlicheAnsicht,
   SettingsPanel: VideoSettingsPanel,
   EntitySlot: EventVideoSlot,
+  EntityEmbed: VideoEntityEmbed,
 });
 
 export default plugin;

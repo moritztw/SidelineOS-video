@@ -19,9 +19,66 @@
     "grants:manage",
     "metrics:emit",
     "ui:entity-slot",
+    "ui:entity-embed",
+    "entities:data-export",
     "ui:account-panel",
     "ui:space-panel",
     "ui:system-panel"
+  ],
+  "entities": [
+    {
+      "type": "reel",
+      "kind": "item",
+      "label": "Video-Reel",
+      "labelEn": "Video Reel",
+      "pluralLabel": "Video-Reels",
+      "pluralLabelEn": "Video Reels",
+      "description": "Vollständiges Spiel- oder Trainingsvideo mit Spielzügen, Kamerawinkeln und Breakdown.",
+      "icon": "film",
+      "modes": ["chip", "card", "embed", "stage"],
+      "scopes": ["user", "space"],
+      "pickerEnabled": true,
+      "pinnableToHome": true,
+      "supportsLiveSync": true,
+      "quickCreate": {
+        "label": "Video hochladen",
+        "labelEn": "Upload video",
+        "routeSegment": "upload"
+      },
+      "dataSchemas": ["sideline.play-dataset.v1"]
+    },
+    {
+      "type": "clip",
+      "kind": "item",
+      "label": "Video-Clip",
+      "labelEn": "Video Clip",
+      "pluralLabel": "Video-Clips",
+      "pluralLabelEn": "Video Clips",
+      "description": "Einzelner Spielzug (Clip) inklusive Kamerawinkel und Breakdown-Daten.",
+      "icon": "film",
+      "modes": ["chip", "card", "embed", "stage"],
+      "scopes": ["user", "space"],
+      "pickerEnabled": true,
+      "pinnableToHome": true,
+      "supportsLiveSync": true
+    },
+    {
+      "type": "preset",
+      "presetId": "latest-edited-video",
+      "kind": "preset",
+      "label": "Zuletzt bearbeitetes Video",
+      "labelEn": "Latest edited video",
+      "description": "Zeigt das aktuellste Video im gewählten Bezugskontext.",
+      "icon": "film",
+      "modes": ["card", "embed"],
+      "scopes": ["user", "space"],
+      "pickerEnabled": true,
+      "pinnableToHome": true,
+      "defaultPinned": true,
+      "defaultSpan": "half",
+      "allowedSubjectModes": ["space", "viewer", "pin_creator", "member"],
+      "defaultSubjectMode": "space"
+    }
   ],
   "entitySlots": [
     {
@@ -30,7 +87,8 @@
       "label": "Videos",
       "labelEn": "Videos",
       "order": 30,
-      "placement": "tab"
+      "placement": "tab",
+      "region": "tab"
     }
   ],
   "entityRoutes": [
@@ -39,6 +97,12 @@
       "routeTemplate": "film-room?reelId=:id",
       "routeSegment": "film-room",
       "paramKey": "reelId"
+    },
+    {
+      "entityType": "clip",
+      "routeTemplate": "film-room?clipId=:id",
+      "routeSegment": "film-room",
+      "paramKey": "clipId"
     }
   ],
   "navigation": {

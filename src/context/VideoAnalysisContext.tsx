@@ -43,15 +43,18 @@ interface VideoAnalysisContextWert {
   playlists: SmartPlaylist[];
   uploadModalOffen: boolean;
   pendingEventUri: string | null;
+  pendingPlayId: string | null;
   aktiverPlaylistFilterIds: string[] | null;
   setGewaehlteSaison: (saison: string) => void;
   setSeasons: (seasons: PluginSaisonEintrag[]) => void;
   setUploadModalOffen: (offen: boolean) => void;
   setPendingEventUri: (uri: string | null) => void;
+  setPendingPlayId: (playId: string | null) => void;
   setAktiverPlaylistFilterIds: (ids: string[] | null) => void;
   setFehler: (msg: string | null) => void;
   ladeBasisDaten: (scopeId: string, season: string, userUuid: string) => Promise<void>;
   oeffneReel: (reelId: string) => Promise<void>;
+  oeffneClip: (clipId: string) => Promise<void>;
   aktualisierePlaysLokal: (updater: (alt: PlayEintrag[]) => PlayEintrag[]) => void;
   aktualisiereTelestrationsLokal: (
     updater: (alt: FrameTelestration[]) => FrameTelestration[]
@@ -92,6 +95,7 @@ export function VideoAnalysisProvider({
   const [playlists, setPlaylists] = useState<SmartPlaylist[]>([]);
   const [uploadModalOffen, setUploadModalOffen] = useState(false);
   const [pendingEventUri, setPendingEventUri] = useState<string | null>(null);
+  const [pendingPlayId, setPendingPlayId] = useState<string | null>(null);
   const [aktiverPlaylistFilterIds, setAktiverPlaylistFilterIds] = useState<string[] | null>(null);
 
   const ladeBasisDaten = useCallback(
@@ -177,6 +181,20 @@ export function VideoAnalysisProvider({
     [api]
   );
 
+  const oeffneClip = useCallback(
+    async (clipId: string) => {
+      setFehler(null);
+      try {
+        const clipRes = await api.holeClipDetails(clipId);
+        setPendingPlayId(clipRes.clipId);
+        await oeffneReel(clipRes.reelId);
+      } catch (err) {
+        setFehler(err instanceof Error ? err.message : 'Clip konnte nicht geladen werden.');
+      }
+    },
+    [api, oeffneReel]
+  );
+
   return (
     <VideoAnalysisContext.Provider
       value={{
@@ -199,15 +217,18 @@ export function VideoAnalysisProvider({
         playlists,
         uploadModalOffen,
         pendingEventUri,
+        pendingPlayId,
         aktiverPlaylistFilterIds,
         setGewaehlteSaison,
         setSeasons,
         setUploadModalOffen,
         setPendingEventUri,
+        setPendingPlayId,
         setAktiverPlaylistFilterIds,
         setFehler,
         ladeBasisDaten,
         oeffneReel,
+        oeffneClip,
         aktualisierePlaysLokal: setAktivePlays,
         aktualisiereTelestrationsLokal: setTelestrations,
         aktualisiereNotizenLokal: setNotizen,

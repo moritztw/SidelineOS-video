@@ -498,14 +498,20 @@ export function ermittleEffektiveVideoRechte(params: {
   };
 }
 
+function normalisiereStoragePrefix(prefix: string): string {
+  return prefix.trim().replace(/^\/+|\/+$/g, '');
+}
+
 export function kannDirektImScopeSignieren(params: {
   ownerScope: string;
   storagePrefix?: string;
   currentStoragePrefix?: string;
 }): boolean {
   if (!params.currentStoragePrefix) return false;
+  const aktuell = normalisiereStoragePrefix(params.currentStoragePrefix);
+  if (!aktuell) return false;
   if (params.storagePrefix) {
-    return params.storagePrefix === params.currentStoragePrefix;
+    return normalisiereStoragePrefix(params.storagePrefix) === aktuell;
   }
   return true;
 }

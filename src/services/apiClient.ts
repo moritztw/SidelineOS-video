@@ -302,6 +302,15 @@ export function erstelleVideoApi(apiFetch: ApiFetchFn) {
       });
     },
 
+    holeClipDetails(clipId: string): Promise<{
+      clipId: string;
+      reelId: string;
+      reel: Pick<VideoReelEintrag, 'id' | 'title' | 'category' | 'eventDate' | 'saison' | 'playCount' | 'angles' | 'storageNodeId'>;
+      play: PlayEintrag;
+    }> {
+      return callApi(apiFetch, `/clips/${encodeURIComponent(clipId)}`);
+    },
+
     aktualisiereReel(
       reelId: string,
       patch: {

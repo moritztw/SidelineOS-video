@@ -283,7 +283,8 @@ export function PreviewApp() {
   const [rolle, setRolle] = useState<SpaceRolle>('SPACE_ADMIN');
   const [tagPreset, setTagPreset] = useState<'ALL' | 'Angriff' | 'Abwehr' | 'Torhüter' | 'NONE'>('Angriff');
   const [aktiveRoute, setAktiveRoute] = useState<string>('library');
-  const [ansicht, setAnsicht] = useState<'plugin' | 'settings' | 'event-slot' | 'share'>('plugin');
+  const [ansicht, setAnsicht] = useState<'plugin' | 'settings' | 'event-slot' | 'entity-embed' | 'share'>('plugin');
+  const [stageSyncState, setStageSyncState] = useState<Record<string, unknown>>({});
   const [settingsZiel, setSettingsZiel] = useState<SettingsPanelZiel>('space');
   const [shareToken, setShareToken] = useState<string | null>(null);
   const [themeModus, setThemeModus] = useState<'light' | 'dark'>('light');
@@ -351,7 +352,12 @@ export function PreviewApp() {
   // Öffentliche Share-Route & Mock-Presigned-PUT für Browser-Uploads abfangen
   useEffect(() => {
     const originalFetch = window.fetch.bind(window);
-    window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'fetch');
+
+    const previewFetch: typeof window.fetch = async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ): Promise<Response> => {
       const urlStr =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
@@ -409,8 +415,35 @@ export function PreviewApp() {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     };
+
+    let installiert = false;
+    try {
+      if (!originalDescriptor || originalDescriptor.writable) {
+        window.fetch = previewFetch;
+        installiert = true;
+      } else if (originalDescriptor.configurable) {
+        Object.defineProperty(window, 'fetch', {
+          value: previewFetch,
+          configurable: true,
+          writable: true,
+        });
+        installiert = true;
+      }
+    } catch {
+      installiert = false;
+    }
+
     return () => {
-      window.fetch = originalFetch;
+      if (!installiert) return;
+      try {
+        if (originalDescriptor) {
+          Object.defineProperty(window, 'fetch', originalDescriptor);
+        } else {
+          window.fetch = originalFetch;
+        }
+      } catch {
+        // Ignorieren, falls Sandbox das Zurücksetzen sperrt
+      }
     };
   }, [speicher]);
 
@@ -719,6 +752,17 @@ export function PreviewApp() {
           storageStatus: previewStorageStatus,
           isZeroStorageDemo: curZeroStorage,
         });
+      }
+
+      // Einzelner Clip (GET /clips/:id)
+      const clipDetailMatch = pfad.match(/^\/clips\/([^/]+)$/);
+      if (method === 'GET' && clipDetailMatch) {
+        const clipId = decodeURIComponent(clipDetailMatch[1]);
+        const play = speicher.plays.find((p) => p.id === clipId);
+        if (!play) return jsonRes({ fehler: 'Video-Clip nicht gefunden.' }, 404);
+        const reel = speicher.reels.find((r) => r.id === play.reelId);
+        if (!reel) return jsonRes({ fehler: 'Zugehöriges Reel nicht gefunden.' }, 404);
+        return jsonRes({ clipId: play.id, reelId: reel.id, reel, play });
       }
 
       // Reel erstellen
@@ -1083,8 +1127,15 @@ export function PreviewApp() {
       },
       navigateToUri: (uri: string) => {
         if (uri.startsWith('sideline://video/reel/')) {
+          const id = uri.slice('sideline://video/reel/'.length);
           setAnsicht('plugin');
-          setAktiveRoute('film-room');
+          setAktiveRoute(`film-room?reelId=${encodeURIComponent(id)}`);
+          return true;
+        }
+        if (uri.startsWith('sideline://video/clip/')) {
+          const id = uri.slice('sideline://video/clip/'.length);
+          setAnsicht('plugin');
+          setAktiveRoute(`film-room?clipId=${encodeURIComponent(id)}`);
           return true;
         }
         return false;
@@ -1125,6 +1176,7 @@ export function PreviewApp() {
   const HauptAnsicht = plugin.HauptAnsicht;
   const SettingsPanel = plugin.SettingsPanel;
   const EntitySlotComp = plugin.EntitySlot;
+  const EntityEmbedComp = plugin.EntityEmbed;
   const OeffentlicheAnsicht = plugin.OeffentlicheAnsicht;
 
   return (
@@ -1254,8 +1306,19 @@ export function PreviewApp() {
 
           <div className="space-y-1 border-t border-sl-border pt-4">
             <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-sl-muted">
-              Kalender-Slot
+              Embeds &amp; Slots
             </div>
+            <button
+              type="button"
+              onClick={() => setAnsicht('entity-embed')}
+              className={`w-full rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
+                ansicht === 'entity-embed'
+                  ? 'bg-sl-accent/15 text-sl-accent'
+                  : 'text-sl-primary hover:bg-sl-elevated hover:text-sl-heading'
+              }`}
+            >
+              Entity-Embeds (4 Modi)
+            </button>
             <button
               type="button"
               onClick={() => setAnsicht('event-slot')}
@@ -1313,6 +1376,164 @@ export function PreviewApp() {
                 Zurück zur Vorschau
               </button>
               <OeffentlicheAnsicht token={shareToken} locale="de" />
+            </div>
+          ) : ansicht === 'entity-embed' && EntityEmbedComp ? (
+            <div className="mx-auto max-w-5xl space-y-6">
+              <div className="rounded-xl border border-sl-border bg-sl-surface p-4">
+                <div className="text-xs font-semibold text-sl-accent">
+                  SDK v3.0 Entity-Embed Vorschau (Säule 1)
+                </div>
+                <p className="mt-1 text-xs text-sl-muted">
+                  Demonstriert Chip, Karte, Preset, Inline-Embed und Stage-Live-Sync.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-sl-heading">1. Chip-Modus</div>
+                <div className="flex flex-wrap gap-2">
+                  <EntityEmbedComp
+                    uri="sideline://video/reel/demo-sample-reel"
+                    entityType="reel"
+                    entityId="demo-sample-reel"
+                    kind="item"
+                    mode="chip"
+                    resolved={{
+                      uri: 'sideline://video/reel/demo-sample-reel',
+                      pluginId: 'video',
+                      entityType: 'reel',
+                      id: 'demo-sample-reel',
+                      kind: 'item',
+                      accessible: true,
+                      title: 'Demo-Spiel vs. Berlin Rebels',
+                      badge: 'Spiel',
+                      routeSegment: 'film-room?reelId=demo-sample-reel',
+                    }}
+                    ctx={laufzeitCtx}
+                  />
+                  <EntityEmbedComp
+                    uri="sideline://video/reel/secret-reel"
+                    entityType="reel"
+                    entityId="secret-reel"
+                    kind="item"
+                    mode="chip"
+                    resolved={{
+                      uri: 'sideline://video/reel/secret-reel',
+                      pluginId: 'video',
+                      entityType: 'reel',
+                      id: 'secret-reel',
+                      kind: 'item',
+                      accessible: false,
+                      title: 'Geschützter Inhalt',
+                      unavailableReason: 'FORBIDDEN',
+                    }}
+                    ctx={laufzeitCtx}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-sl-heading">2. Card-Modus (Reel)</div>
+                  <EntityEmbedComp
+                    uri="sideline://video/reel/demo-sample-reel"
+                    entityType="reel"
+                    entityId="demo-sample-reel"
+                    kind="item"
+                    mode="card"
+                    resolved={{
+                      uri: 'sideline://video/reel/demo-sample-reel',
+                      pluginId: 'video',
+                      entityType: 'reel',
+                      id: 'demo-sample-reel',
+                      kind: 'item',
+                      accessible: true,
+                      title: 'Demo-Spiel vs. Berlin Rebels',
+                      subtitle: 'Spiel · 2026-11-14 · 3 Spielzüge',
+                      badge: 'Spiel',
+                      routeSegment: 'film-room?reelId=demo-sample-reel',
+                      summaryFields: [
+                        { label: 'Datum', value: '2026-11-14' },
+                        { label: 'Kategorie', value: 'Spiel' },
+                        { label: 'Spielzüge', value: '3' },
+                        { label: 'Winkel', value: 'SIDELINE' },
+                      ],
+                    }}
+                    ctx={laufzeitCtx}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-sl-heading">
+                    3. Preset-Card (latest-edited-video)
+                  </div>
+                  <EntityEmbedComp
+                    uri="sideline://video/preset/latest-edited-video"
+                    entityType="preset"
+                    entityId="latest-edited-video"
+                    kind="preset"
+                    mode="card"
+                    subjectMode="space"
+                    resolved={{
+                      uri: 'sideline://video/preset/latest-edited-video',
+                      pluginId: 'video',
+                      entityType: 'preset',
+                      id: 'latest-edited-video',
+                      kind: 'preset',
+                      accessible: true,
+                      title: speicher.reels[0]?.title ?? 'Noch kein Video vorhanden',
+                      subtitle: speicher.reels[0]
+                        ? `Zuletzt bearbeitet · ${speicher.reels[0].eventDate}`
+                        : 'Lade ein Video hoch, damit es hier direkt angezeigt wird.',
+                      badge: 'Video',
+                      routeSegment: speicher.reels[0]
+                        ? `film-room?reelId=${encodeURIComponent(speicher.reels[0].id)}`
+                        : 'upload',
+                    }}
+                    ctx={laufzeitCtx}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-sl-heading">
+                    4a. Stage-Modus (Presenter)
+                  </div>
+                  <EntityEmbedComp
+                    uri="sideline://video/reel/demo-sample-reel"
+                    entityType="reel"
+                    entityId={speicher.reels[0]?.id ?? 'demo-sample-reel'}
+                    kind="item"
+                    mode="stage"
+                    liveSession={{
+                      sessionId: 'demo-room-1',
+                      role: 'presenter',
+                      state: stageSyncState,
+                      onStateChange: (patch) =>
+                        setStageSyncState((prev) => ({ ...prev, ...patch })),
+                    }}
+                    ctx={laufzeitCtx}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-sl-heading">
+                    4b. Stage-Modus (Spectator Live-Sync)
+                  </div>
+                  <EntityEmbedComp
+                    uri="sideline://video/reel/demo-sample-reel"
+                    entityType="reel"
+                    entityId={speicher.reels[0]?.id ?? 'demo-sample-reel'}
+                    kind="item"
+                    mode="stage"
+                    liveSession={{
+                      sessionId: 'demo-room-1',
+                      role: 'spectator',
+                      state: stageSyncState,
+                    }}
+                    ctx={laufzeitCtx}
+                  />
+                </div>
+              </div>
             </div>
           ) : ansicht === 'event-slot' && EntitySlotComp ? (
             <div className="mx-auto max-w-4xl space-y-4">

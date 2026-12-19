@@ -214,6 +214,8 @@ declare module '@sidelineos/plugin-sdk' {
     | 'ui:home-widget'
     | 'ui:profile-tab'
     | 'ui:entity-slot'
+    | 'ui:entity-embed'
+    | 'entities:data-export'
     | 'ui:account-panel'
     | 'ui:space-panel'
     | 'ui:system-panel';
@@ -275,6 +277,8 @@ declare module '@sidelineos/plugin-sdk' {
     paramKey?: string;
   }
 
+  export type PluginEntitySlotRegion = 'badge' | 'header-action' | 'sidebar' | 'panel' | 'tab';
+
   export interface PluginEntitySlotDef {
     id: string;
     targetEntityType: string;
@@ -282,6 +286,149 @@ declare module '@sidelineos/plugin-sdk' {
     labelEn?: string;
     order?: number;
     placement?: 'tab' | 'card';
+    region?: PluginEntitySlotRegion;
+  }
+
+  export type EntityDisplayMode = 'chip' | 'card' | 'embed' | 'stage';
+  export type EntityKind = 'item' | 'preset';
+  export type EntityLinkRelation = 'attachment' | 'pin' | 'embed' | 'reference';
+  export type EntityPresetSubjectMode = 'viewer' | 'space' | 'pin_creator' | 'member';
+
+  export interface EntityQuickCreateDef {
+    label: string;
+    labelEn?: string;
+    routeSegment: string;
+  }
+
+  export interface PluginEntityDef {
+    type: string;
+    presetId?: string;
+    kind?: EntityKind;
+    label: string;
+    labelEn?: string;
+    pluralLabel?: string;
+    pluralLabelEn?: string;
+    description?: string;
+    icon?: PluginIconName;
+    modes?: EntityDisplayMode[];
+    scopes?: ScopeTyp[];
+    pickerEnabled?: boolean;
+    pinnableToHome?: boolean;
+    defaultPinned?: boolean;
+    defaultSpan?: 'half' | 'full';
+    allowedSubjectModes?: EntityPresetSubjectMode[];
+    defaultSubjectMode?: EntityPresetSubjectMode;
+    quickCreate?: EntityQuickCreateDef;
+    supportsLiveSync?: boolean;
+    dataSchemas?: string[];
+  }
+
+  export interface EntityLinkConfig {
+    subjectMode?: EntityPresetSubjectMode;
+    subjectUserUuid?: string | null;
+    subjectUserLabel?: string | null;
+    span?: 'half' | 'full';
+    titleOverride?: string | null;
+    [key: string]: unknown;
+  }
+
+  export interface EntityLinkRecord {
+    id: string;
+    scopeType: ScopeTyp;
+    scopeId: string;
+    sourceUri: string;
+    targetUri: string;
+    relation: EntityLinkRelation;
+    displayMode: EntityDisplayMode;
+    sortOrder: number;
+    config: EntityLinkConfig;
+    originInstance?: string | null;
+    createdBy: string;
+    createdAt: string;
+    updatedAt: string;
+  }
+
+  export interface ResolvedEntitySummary {
+    uri: string;
+    pluginId: PluginId;
+    entityType: string;
+    id: string;
+    kind: EntityKind;
+    accessible: boolean;
+    title: string;
+    subtitle?: string;
+    badge?: string;
+    icon?: PluginIconName;
+    accentColor?: string;
+    thumbnailUrl?: string;
+    summaryFields?: Array<{ label: string; value: string }>;
+    routeSegment?: string;
+    supportedModes?: EntityDisplayMode[];
+    updatedAt?: string;
+    unavailableReason?: 'NOT_FOUND' | 'FORBIDDEN' | 'PLUGIN_DISABLED' | 'TIMEOUT';
+  }
+
+  export interface PickableEntityItem {
+    uri: string;
+    pluginId: PluginId;
+    entityType: string;
+    id: string;
+    kind: EntityKind;
+    title: string;
+    subtitle?: string;
+    badge?: string;
+    icon?: PluginIconName;
+    thumbnailUrl?: string;
+    updatedAt?: string;
+    spaceId?: string | null;
+  }
+
+  export interface EntityLiveSessionBridge<TState = Record<string, unknown>> {
+    sessionId: string;
+    role: 'presenter' | 'spectator';
+    state: TState;
+    onStateChange?: (patch: Partial<TState>) => void;
+  }
+
+  export interface RenderEntitySlotsOptions {
+    entityType: string;
+    entityUri: string;
+    entityId?: string;
+    entityTitle?: string;
+    spaceId?: string | null;
+    entityMeta?: Record<string, unknown>;
+    placement?: 'tab' | 'card';
+    region?: PluginEntitySlotRegion;
+  }
+
+  export interface OpenEntityPickerOptions {
+    title?: string;
+    allowedKinds?: EntityKind[];
+    allowedTypes?: string[];
+    requiredDataSchema?: string;
+    spaceId?: string | null;
+    onSelect: (item: PickableEntityItem) => void;
+  }
+
+  export interface RenderEntityOptions {
+    uri: string;
+    mode?: EntityDisplayMode;
+    config?: EntityLinkConfig;
+    liveSession?: EntityLiveSessionBridge;
+    onOpenFull?: () => void;
+  }
+
+  export interface RenderEntityAttachmentsOptions {
+    sourceUri: string;
+    relation?: EntityLinkRelation;
+    defaultDisplayMode?: EntityDisplayMode;
+    allowedKinds?: EntityKind[];
+    allowedTypes?: string[];
+    spaceId?: string | null;
+    editable?: boolean;
+    title?: string;
+    addButtonLabel?: string;
+    emptyText?: string;
   }
 
   export interface PluginManifest {
@@ -299,6 +446,7 @@ declare module '@sidelineos/plugin-sdk' {
     repositoryUrl?: string;
     author?: string;
     themes?: PluginThemePreset[];
+    entities?: PluginEntityDef[];
     entitySlots?: PluginEntitySlotDef[];
     entityRoutes?: PluginEntityRouteDef[];
   }
@@ -534,12 +682,10 @@ declare module '@sidelineos/plugin-sdk' {
     activeView: string;
     navigateToView: (routeSegment: string) => void;
     navigateToUri?: (sidelineUri: string) => boolean;
-    renderEntitySlots?: (params: {
-      entityType: string;
-      entityUri: string;
-      entityMeta?: Record<string, unknown>;
-      placement?: 'tab' | 'card';
-    }) => ReactNode;
+    renderEntitySlots?: (options: RenderEntitySlotsOptions) => ReactNode;
+    openEntityPicker?: (options: OpenEntityPickerOptions) => void;
+    renderEntity?: (options: RenderEntityOptions) => ReactNode;
+    renderEntityAttachments?: (options: RenderEntityAttachmentsOptions) => ReactNode;
     locale: UnterstuetzteSprache;
     apiBaseUrl: string;
     apiFetch: (subPfad: string, init?: RequestInit) => Promise<Response>;
@@ -553,8 +699,26 @@ declare module '@sidelineos/plugin-sdk' {
     slotId: string;
     entityType: string;
     entityUri: string;
+    entityId?: string;
+    entityTitle?: string;
+    spaceId?: string | null;
     entityMeta?: Record<string, unknown>;
     ctx: PluginLaufzeitKontext;
+  }
+
+  export interface PluginEntityEmbedProps {
+    uri: string;
+    entityType: string;
+    entityId: string;
+    kind: EntityKind;
+    mode: EntityDisplayMode;
+    config?: EntityLinkConfig;
+    resolved?: ResolvedEntitySummary | null;
+    subjectMode?: EntityPresetSubjectMode;
+    subjectUserUuid?: string | null;
+    liveSession?: EntityLiveSessionBridge;
+    ctx: PluginLaufzeitKontext;
+    onOpenFull?: () => void;
   }
 
   export interface PluginSettingsPanelProps {
@@ -572,6 +736,7 @@ declare module '@sidelineos/plugin-sdk' {
     HauptAnsicht?: ComponentType<PluginAnsichtProps>;
     OeffentlicheAnsicht?: ComponentType<{ token: string; locale: UnterstuetzteSprache }>;
     EntitySlot?: ComponentType<PluginEntitySlotProps>;
+    EntityEmbed?: ComponentType<PluginEntityEmbedProps>;
     SettingsPanel?: ComponentType<PluginSettingsPanelProps>;
   }
 
@@ -640,9 +805,31 @@ declare module '@sidelineos/plugin-sdk' {
     }) => Promise<{ url: string; key: string; expiresIn: number }>;
   }
 
+  export interface EntityHookKontext {
+    pluginId: PluginId;
+    manifest: PluginManifest;
+    db: PluginDbScope;
+    user: BenutzerKonto;
+    activeScope: ActiveScope;
+    space: SpaceKontext | null;
+    effectiveRole: SpaceRolle | null;
+    userTags: string[];
+    memberSpaces: readonly MemberSpaceSummary[];
+    grants?: PluginGrantsScope;
+  }
+
+  export interface ResolveEntityRequestItem {
+    uri: string;
+    entityType: string;
+    id: string;
+    config?: EntityLinkConfig;
+    subjectMode?: EntityPresetSubjectMode;
+    subjectUserUuid?: string | null;
+  }
+
   export interface SidelineBackendPlugin {
     manifest: PluginManifest;
-    migrations?: PluginSqlMigration[];
+    migrations?: readonly PluginSqlMigration[];
     handleRequest?: (
       req: PluginBackendAnfrage,
       ctx: PluginBackendKontext
@@ -665,6 +852,29 @@ declare module '@sidelineos/plugin-sdk' {
         grants?: PluginGrantsScope;
       }
     ) => Promise<readonly PluginSearchResultItem[]>;
+    listPickableEntities?: (
+      params: {
+        query: string;
+        entityType?: string;
+        limit: number;
+      },
+      ctx: EntityHookKontext
+    ) => Promise<readonly PickableEntityItem[]>;
+    resolveEntities?: (
+      params: {
+        requests: readonly ResolveEntityRequestItem[];
+      },
+      ctx: EntityHookKontext
+    ) => Promise<readonly ResolvedEntitySummary[]>;
+    exportEntityData?: (
+      params: {
+        uri: string;
+        entityType: string;
+        id: string;
+        schema: string;
+      },
+      ctx: EntityHookKontext
+    ) => Promise<unknown>;
   }
 
   export function definierePlugin(plugin: SidelinePlugin): SidelinePlugin;

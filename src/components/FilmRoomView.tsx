@@ -144,6 +144,8 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     userPrefs,
     aktiverPlaylistFilterIds,
     setAktiverPlaylistFilterIds,
+    pendingPlayId,
+    setPendingPlayId,
     oeffneReel,
     aktualisierePlaysLokal,
     aktualisiereTelestrationsLokal,
@@ -269,10 +271,15 @@ export function FilmRoomView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   );
 
   useEffect(() => {
+    if (pendingPlayId && sichtbarePlays.some((p) => p.id === pendingPlayId)) {
+      setAktivesPlayId(pendingPlayId);
+      setPendingPlayId(null);
+      return;
+    }
     if (sichtbarePlays.length > 0 && !sichtbarePlays.some((p) => p.id === aktivesPlayId)) {
       setAktivesPlayId(sichtbarePlays[0].id);
     }
-  }, [sichtbarePlays, aktivesPlayId]);
+  }, [sichtbarePlays, aktivesPlayId, pendingPlayId, setPendingPlayId]);
 
   useEffect(() => {
     if (!aktivesPlay) return;
